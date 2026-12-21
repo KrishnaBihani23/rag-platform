@@ -1,0 +1,18 @@
+# Force LF line endings for all text files regardless of platform (Windows dev machines included).
+* text=auto eol=lf
+
+*.py text eol=lf
+*.sql text eol=lf
+*.sh text eol=lf
+*.toml text eol=lf
+*.ini text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+Makefile text eol=lf
+Dockerfile text eol=lf
+.env.example text eol=lf
+
+# Binary-ish files: leave alone
+*.png binary
+*.jpg binary

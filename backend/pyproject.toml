@@ -1,0 +1,52 @@
+[project]
+name = "rag-platform-backend"
+version = "0.1.0"
+description = "RAG-as-a-Service backend skeleton (Day 1)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi==0.118.0",
+    "uvicorn[standard]==0.37.0",
+    "pydantic==2.11.7",
+    "pydantic-settings==2.6.1",
+    "sqlalchemy[asyncio]==2.0.36",
+    "psycopg[binary]==3.2.3",
+    "alembic==1.14.0",
+    "celery==5.4.0",
+    # Celery 5.4's kombu redis transport requires redis-py >= 6.1.0 (kombu.exceptions.VersionMismatch
+    # otherwise); 5.2.1 was too old.
+    "redis==6.2.0",
+    "structlog==24.4.0",
+    # Required by kombu's redis transport (celery broker) at runtime; not pulled in
+    # transitively by a minimal `--no-dev` install, so it must be declared explicitly.
+    "packaging==24.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==8.3.4",
+    "pytest-asyncio==0.25.0",
+    "httpx==0.28.1",
+    "ruff==0.8.4",
+    "mypy==1.14.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["alembic/versions", "alembic/env.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+ignore_missing_imports = true
+exclude = ["tests/", "alembic/"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

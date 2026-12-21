@@ -1,0 +1,40 @@
+## Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.venv/
+venv/
+.python-version
+
+## uv
+.uv-cache/
+
+## Env / secrets
+.env
+*.env.local
+
+## Testing / coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+## Docker
+*.pid
+
+## IDE
+.vscode/
+.idea/
+*.swp
+
+## OS
+.DS_Store
+Thumbs.db
+
+## Logs
+*.log
+
+## Alembic (do NOT ignore versions/ - migrations are tracked)

@@ -1,0 +1,35 @@
+.PHONY: up down logs migrate test lint format shell-db reset-db
+
+-include .env
+export
+
+up:
+	docker compose up -d --build
+
+down:
+	docker compose down
+
+logs:
+	docker compose logs -f
+
+## Runs inside the `api` container so DATABASE_URL/MIGRATION_DATABASE_URL (which use the
+## `postgres` service hostname) resolve correctly.
+migrate:
+	docker compose run --rm api alembic upgrade head
+
+test:
+	docker compose run --rm -e DATABASE_URL -e MIGRATION_DATABASE_URL api pytest -v
+
+lint:
+	docker compose run --rm api sh -c "ruff check . && ruff format --check . && mypy app/"
+
+format:
+	docker compose run --rm api sh -c "ruff check --fix . && ruff format ."
+
+shell-db:
+	docker compose exec postgres psql -U rag_app -d $${POSTGRES_DB}
+
+reset-db:
+	@echo "WARNING: this deletes the postgres and redis data volumes. Press Ctrl+C within 5s to abort."
+	@sleep 5
+	docker compose down -v
