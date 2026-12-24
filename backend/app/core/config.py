@@ -7,9 +7,15 @@ rather than letting the app start in a half-configured state.
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Final
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# chunks.embedding's pgvector width. Changing this is a breaking schema change for
+# existing embeddings - it requires a new migration that adds a new vector column
+# (or table) and bumps chunks.index_version, never an in-place ALTER of this one.
+EMBEDDING_DIMENSIONS: Final[int] = 1536
 
 
 class Settings(BaseSettings):

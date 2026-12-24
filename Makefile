@@ -1,4 +1,4 @@
-.PHONY: up down logs migrate test lint format shell-db reset-db
+.PHONY: up down logs migrate migrate-test test lint format shell-db reset-db
 
 -include .env
 export
@@ -17,8 +17,12 @@ logs:
 migrate:
 	docker compose run --rm api alembic upgrade head
 
-test:
-	docker compose run --rm -e DATABASE_URL -e MIGRATION_DATABASE_URL api pytest -v
+## Applies migrations to the dedicated test database (rag_test), never the dev one.
+migrate-test:
+	docker compose run --rm -e MIGRATION_DATABASE_URL=$${TEST_MIGRATION_DATABASE_URL} api alembic upgrade head
+
+test: migrate-test
+	docker compose run --rm -e DATABASE_URL -e MIGRATION_DATABASE_URL -e TEST_DATABASE_URL -e TEST_MIGRATION_DATABASE_URL api pytest -v
 
 lint:
 	docker compose run --rm api sh -c "ruff check . && ruff format --check . && mypy app/"

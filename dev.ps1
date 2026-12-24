@@ -1,0 +1,82 @@
+<#
+.SYNOPSIS
+    PowerShell equivalent of the Makefile for Windows dev machines without `make`.
+.EXAMPLE
+    ./dev.ps1 test
+    ./dev.ps1 up
+#>
+
+param(
+    [Parameter(Position = 0, Mandatory = $true)]
+    [ValidateSet("up", "down", "logs", "migrate", "migrate-test", "test", "lint", "format", "shell-db", "reset-db")]
+    [string]$Target
+)
+
+$ErrorActionPreference = "Stop"
+
+function Import-DotEnv {
+    param([string]$Path = ".env")
+    if (-not (Test-Path $Path)) { return }
+    Get-Content $Path | ForEach-Object {
+        $line = $_.Trim()
+        if ($line -eq "" -or $line.StartsWith("#")) { return }
+        $idx = $line.IndexOf("=")
+        if ($idx -lt 1) { return }
+        $key = $line.Substring(0, $idx).Trim()
+        $value = $line.Substring($idx + 1).Trim()
+        [System.Environment]::SetEnvironmentVariable($key, $value, "Process")
+    }
+}
+
+# Mirrors the Makefile's `-include .env` + `export`: every target sees the same
+# environment variables, loaded once up front.
+Import-DotEnv
+
+function Invoke-Up { docker compose up -d --build }
+
+function Invoke-Down { docker compose down }
+
+function Invoke-Logs { docker compose logs -f }
+
+# Runs inside the `api` container so DATABASE_URL/MIGRATION_DATABASE_URL (which use
+# the `postgres` service hostname) resolve correctly.
+function Invoke-Migrate { docker compose run --rm api alembic upgrade head }
+
+# Applies migrations to the dedicated test database (rag_test), never the dev one.
+function Invoke-MigrateTest {
+    docker compose run --rm -e MIGRATION_DATABASE_URL=$Env:TEST_MIGRATION_DATABASE_URL api alembic upgrade head
+}
+
+function Invoke-Test {
+    Invoke-MigrateTest
+    docker compose run --rm -e DATABASE_URL -e MIGRATION_DATABASE_URL -e TEST_DATABASE_URL -e TEST_MIGRATION_DATABASE_URL api pytest -v
+}
+
+function Invoke-Lint {
+    docker compose run --rm api sh -c "ruff check . && ruff format --check . && mypy app/"
+}
+
+function Invoke-Format {
+    docker compose run --rm api sh -c "ruff check --fix . && ruff format ."
+}
+
+function Invoke-ShellDb { docker compose exec postgres psql -U rag_app -d $Env:POSTGRES_DB }
+
+function Invoke-ResetDb {
+    Write-Host "WARNING: this deletes the postgres and redis data volumes. Press Ctrl+C within 5s to abort."
+    Start-Sleep -Seconds 5
+    docker compose down -v
+}
+
+switch ($Target) {
+    "up"           { Invoke-Up }
+    "down"         { Invoke-Down }
+    "logs"         { Invoke-Logs }
+    "migrate"      { Invoke-Migrate }
+    "migrate-test" { Invoke-MigrateTest }
+    "test"         { Invoke-Test }
+    "lint"         { Invoke-Lint }
+    "format"       { Invoke-Format }
+    "shell-db"     { Invoke-ShellDb }
+    "reset-db"     { Invoke-ResetDb }
+}

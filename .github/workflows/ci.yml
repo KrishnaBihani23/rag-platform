@@ -34,10 +34,13 @@ jobs:
 
     env:
       POSTGRES_DB: rag_platform
+      POSTGRES_TEST_DB: rag_test
       RAG_OWNER_PASSWORD: owner_ci_password
       RAG_APP_PASSWORD: app_ci_password
       DATABASE_URL: postgresql+psycopg://rag_app:app_ci_password@localhost:5432/rag_platform
       MIGRATION_DATABASE_URL: postgresql+psycopg://rag_owner:owner_ci_password@localhost:5432/rag_platform
+      TEST_DATABASE_URL: postgresql+psycopg://rag_app:app_ci_password@localhost:5432/rag_test
+      TEST_MIGRATION_DATABASE_URL: postgresql+psycopg://rag_owner:owner_ci_password@localhost:5432/rag_test
       REDIS_URL: redis://localhost:6379/0
       ENV: test
       APP_NAME: rag-platform
@@ -62,13 +65,11 @@ jobs:
         working-directory: backend
         run: uv sync --all-groups
 
-      - name: Run Postgres role init script (as the service's postgres superuser)
+      - name: Create roles (service containers don't run docker-entrypoint-initdb.d)
         run: psql -h localhost -U postgres -d rag_platform -v ON_ERROR_STOP=1 -f /dev/stdin <<'EOSQL'
-          CREATE EXTENSION IF NOT EXISTS vector;
-          CREATE EXTENSION IF NOT EXISTS pgcrypto;
           DO $$ BEGIN
             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rag_owner') THEN
-              CREATE ROLE rag_owner WITH LOGIN PASSWORD '${{ env.RAG_OWNER_PASSWORD }}';
+              CREATE ROLE rag_owner WITH LOGIN BYPASSRLS PASSWORD '${{ env.RAG_OWNER_PASSWORD }}';
             END IF;
           END $$;
           DO $$ BEGIN
@@ -76,6 +77,15 @@ jobs:
               CREATE ROLE rag_app WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD '${{ env.RAG_APP_PASSWORD }}';
             END IF;
           END $$;
+          EOSQL
+
+      - name: Create test database (rag_test)
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"${{ env.POSTGRES_TEST_DB }}\";"
+
+      - name: Initialize rag_platform (extensions, schema ownership, default privileges)
+        run: psql -h localhost -U postgres -d rag_platform -v ON_ERROR_STOP=1 -f /dev/stdin <<'EOSQL'
+          CREATE EXTENSION IF NOT EXISTS vector;
+          CREATE EXTENSION IF NOT EXISTS pgcrypto;
           GRANT CONNECT ON DATABASE rag_platform TO rag_owner, rag_app;
           ALTER SCHEMA public OWNER TO rag_owner;
           GRANT USAGE ON SCHEMA public TO rag_app;
@@ -83,8 +93,25 @@ jobs:
           ALTER DEFAULT PRIVILEGES FOR ROLE rag_owner IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO rag_app;
           EOSQL
 
-      - name: Run Alembic migrations
+      - name: Initialize rag_test (extensions, schema ownership, default privileges)
+        run: psql -h localhost -U postgres -d rag_test -v ON_ERROR_STOP=1 -f /dev/stdin <<'EOSQL'
+          CREATE EXTENSION IF NOT EXISTS vector;
+          CREATE EXTENSION IF NOT EXISTS pgcrypto;
+          GRANT CONNECT ON DATABASE rag_test TO rag_owner, rag_app;
+          ALTER SCHEMA public OWNER TO rag_owner;
+          GRANT USAGE ON SCHEMA public TO rag_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE rag_owner IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO rag_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE rag_owner IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO rag_app;
+          EOSQL
+
+      - name: Run Alembic migrations (rag_platform)
         working-directory: backend
+        run: uv run alembic upgrade head
+
+      - name: Run Alembic migrations (rag_test)
+        working-directory: backend
+        env:
+          MIGRATION_DATABASE_URL: ${{ env.TEST_MIGRATION_DATABASE_URL }}
         run: uv run alembic upgrade head
 
       - name: Ruff check

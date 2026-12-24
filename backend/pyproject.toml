@@ -10,6 +10,7 @@ dependencies = [
     "pydantic-settings==2.6.1",
     "sqlalchemy[asyncio]==2.0.36",
     "psycopg[binary]==3.2.3",
+    "pgvector==0.3.6",
     "alembic==1.14.0",
     "celery==5.4.0",
     # Celery 5.4's kombu redis transport requires redis-py >= 6.1.0 (kombu.exceptions.VersionMismatch
