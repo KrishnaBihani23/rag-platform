@@ -1,0 +1,94 @@
+"""Redis fixed-window counters for login and resend-verification throttling.
+
+Fixed window (not sliding) on purpose: one INCR plus one EXPIRE per attempt, no
+sorted sets to trim, and the worst case - a burst straddling a window boundary -
+is bounded at 2x the limit, which is fine for a brute-force guard.
+
+Only FAILED logins are counted, so a legitimate user is never locked out by their
+own successful activity.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from redis.asyncio import Redis
+
+from app.core import redis as redis_module
+
+LOGIN_WINDOW_SECONDS = 15 * 60
+MAX_FAILED_LOGINS_PER_EMAIL = 5
+MAX_FAILED_LOGINS_PER_IP = 20
+
+RESEND_WINDOW_SECONDS = 60 * 60
+MAX_RESEND_PER_EMAIL = 3
+
+
+@dataclass(frozen=True)
+class RateLimitDecision:
+    allowed: bool
+    scope: str | None = None
+
+
+def _client() -> Redis:
+    """Resolved through the module, not imported directly, so tests can swap in a
+    client bound to their own event loop (a connection pool belongs to the loop
+    that created it)."""
+    return redis_module.redis_client
+
+
+async def _count(key: str) -> int:
+    value = await _client().get(key)
+    return int(value) if value is not None else 0
+
+
+async def _increment(key: str, window_seconds: int) -> int:
+    pipe = _client().pipeline()
+    pipe.incr(key)
+    pipe.expire(key, window_seconds)
+    results = await pipe.execute()
+    return int(results[0])
+
+
+def _email_key(email: str) -> str:
+    return f"ratelimit:login:email:{email.strip().lower()}"
+
+
+def _ip_key(ip: str) -> str:
+    return f"ratelimit:login:ip:{ip}"
+
+
+def _resend_key(email: str) -> str:
+    return f"ratelimit:resend:email:{email.strip().lower()}"
+
+
+async def check_login_allowed(email: str, ip: str | None) -> RateLimitDecision:
+    """Checked BEFORE verifying the password, so a locked-out attacker cannot
+    keep guessing, and so the response never reveals whether the guess was
+    close."""
+    if await _count(_email_key(email)) >= MAX_FAILED_LOGINS_PER_EMAIL:
+        return RateLimitDecision(allowed=False, scope="email")
+    if ip and await _count(_ip_key(ip)) >= MAX_FAILED_LOGINS_PER_IP:
+        return RateLimitDecision(allowed=False, scope="ip")
+    return RateLimitDecision(allowed=True)
+
+
+async def record_failed_login(email: str, ip: str | None) -> None:
+    await _increment(_email_key(email), LOGIN_WINDOW_SECONDS)
+    if ip:
+        await _increment(_ip_key(ip), LOGIN_WINDOW_SECONDS)
+
+
+async def clear_login_failures(email: str, ip: str | None) -> None:
+    keys = [_email_key(email)] + ([_ip_key(ip)] if ip else [])
+    await _client().delete(*keys)
+
+
+async def check_resend_allowed(email: str) -> RateLimitDecision:
+    if await _count(_resend_key(email)) >= MAX_RESEND_PER_EMAIL:
+        return RateLimitDecision(allowed=False, scope="email")
+    return RateLimitDecision(allowed=True)
+
+
+async def record_resend(email: str) -> None:
+    await _increment(_resend_key(email), RESEND_WINDOW_SECONDS)

@@ -65,6 +65,24 @@ services:
       redis:
         condition: service_healthy
 
+  # Vite dev server. The browser only ever talks to this origin; /api is proxied
+  # to the api service (see frontend/vite.config.ts), so session cookies are
+  # same-origin in development and need no CORS or SameSite=None handling.
+  frontend:
+    image: node:22-alpine
+    working_dir: /app
+    command: sh -c "npm install && npm run dev"
+    environment:
+      VITE_API_PROXY_TARGET: http://api:8000
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+      - frontend_node_modules:/app/node_modules
+    depends_on:
+      - api
+
 volumes:
   postgres_data:
   redis_data:
+  frontend_node_modules:

@@ -38,7 +38,13 @@ def _slugify(name: str, tenant_id: UUID) -> str:
     return f"{base}-{tenant_id.hex[:8]}"
 
 
-async def create_tenant_with_defaults(name: str, owner_email: str) -> NewTenant:
+async def create_tenant_with_defaults(
+    name: str,
+    owner_email: str,
+    *,
+    owner_full_name: str | None = None,
+    owner_password_hash: str | None = None,
+) -> NewTenant:
     """Creates, in ONE transaction (tenant_session's WITH CHECK requires the
     tenant_id generated below to already be the active context): the owner
     app_user (if one doesn't already exist for this email), the tenant, the
@@ -52,7 +58,11 @@ async def create_tenant_with_defaults(name: str, owner_email: str) -> NewTenant:
             select(AppUser).where(func.lower(AppUser.email) == owner_email.lower())
         )
         if user is None:
-            user = AppUser(email=owner_email)
+            user = AppUser(
+                email=owner_email,
+                full_name=owner_full_name,
+                password_hash=owner_password_hash,
+            )
             session.add(user)
             await session.flush()
 

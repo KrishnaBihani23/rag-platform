@@ -3,43 +3,72 @@
 Multi-tenant "RAG-as-a-Service" platform for Indian training institutes: add a website +
 PDFs, get an embeddable AI chatbot that answers with citations.
 
-**This is the Day 1 skeleton only** — project structure, config, health checks, DB roles,
-Celery wiring, and CI. No auth, no tables, no RAG, no frontend yet.
+**Built so far:** project skeleton, the multi-tenant schema with PostgreSQL Row-Level
+Security, authentication and tenant registration, and the dashboard shell. No crawling,
+ingestion, retrieval or widget code yet.
 
 ## Architecture
 
 - Modular monolith: one FastAPI codebase, two process types (API server, Celery worker).
 - PostgreSQL 17 + pgvector, Redis 7, Celery, Docker Compose.
-- Multi-tenancy via PostgreSQL Row-Level Security (Day 2). Today, only the DB roles
-  (`rag_owner`, `rag_app`) that RLS will depend on are prepared.
+- Vite + React dashboard, served in development behind a `/api` proxy so the browser
+  sees a single origin.
+- Multi-tenancy via PostgreSQL Row-Level Security: every tenant-owned table has
+  `ENABLE` + `FORCE ROW LEVEL SECURITY` and a `tenant_id = app_current_tenant()` policy.
+  The tenant context is set per transaction from the server-side session, never from a
+  header, query param or request body.
 
 ## Quick start
 
 ```bash
-cp .env.example .env   # edit passwords as needed
-make up                 # builds and starts postgres, redis, api, worker
-make migrate             # runs `alembic upgrade head` (baseline, no-op)
-curl http://localhost:8000/api/v1/health/ready
+cp .env.example .env    # edit passwords as needed
+make up                 # postgres, redis, api, worker
+make migrate            # alembic upgrade head
+make fe-dev             # Vite dev server on :5173
+```
+
+Then open http://localhost:5173 and sign up. In development, the verification email is
+logged instead of sent — find the link with:
+
+```bash
+docker compose logs api | grep verification_url
 ```
 
 ## Repository layout
 
 ```
 backend/      FastAPI app + Celery workers (see backend/app)
-frontend/     placeholder - tenant dashboard (not built yet)
+frontend/     Vite + React dashboard (see frontend/README.md)
 widget/       placeholder - embeddable chat widget (not built yet)
-infra/        Postgres init scripts (roles, extensions)
+infra/        Postgres init scripts (roles, databases, extensions)
 ```
 
 ## Database roles
 
-- `rag_owner` — owns the schema/tables, used only by Alembic migrations.
-- `rag_app` — runtime role for the API and workers. `NOSUPERUSER`, `NOBYPASSRLS`, so Day 2's
-  RLS policies will actually apply to it.
+- `rag_owner` — owns the schema/tables, used only by Alembic migrations. `NOBYPASSRLS`:
+  it owns the tables, but `FORCE ROW LEVEL SECURITY` means the policies apply to it too.
+- `rag_app` — runtime role for the API and workers. `NOSUPERUSER`, `NOBYPASSRLS`, so the
+  RLS policies actually apply to every request.
+- `rag_resolver` — `NOLOGIN`, owns only `resolve_site_key()`. The public chat widget has
+  to resolve a site key to a tenant before any session exists; this role is the single
+  narrow path that can read across tenants, limited to a column-level `SELECT` on four
+  columns of `bots` plus one `SELECT`-only policy.
 
 See [infra/postgres/init/01_roles.sh](infra/postgres/init/01_roles.sh) for how these are
-created from environment variables on first Postgres start.
+created on first Postgres start.
 
-## Makefile targets
+## Authentication
 
-`up`, `down`, `logs`, `migrate`, `test`, `lint`, `format`, `shell-db`, `reset-db`.
+Opaque server-side sessions, not JWT: instant revocation and a server-controlled active
+tenant. The `rs_session` cookie holds 256 bits of randomness; `user_sessions` stores only
+its SHA-256 hash. Passwords are argon2id. State-changing requests must carry the
+`DASHBOARD_ORIGIN` as their `Origin`, and failed logins are rate limited in Redis.
+
+## Commands
+
+Backend: `up`, `down`, `logs`, `migrate`, `migrate-test`, `test`, `lint`, `format`,
+`shell-db`, `reset-db`.
+
+Frontend: `fe-install`, `fe-dev`, `fe-test`, `fe-build`.
+
+Available as both `make <target>` (Linux/CI) and `./dev.ps1 <target>` (Windows).

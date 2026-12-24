@@ -34,6 +34,14 @@ class Settings(BaseSettings):
 
     cors_origins: str = Field(default="", alias="CORS_ORIGINS")
 
+    # The dashboard's exact origin. Doubles as the CORS allowlist (credentialed)
+    # and the only Origin accepted on state-changing requests (see app.core.csrf).
+    dashboard_origin: str = Field(default="http://localhost:5173", alias="DASHBOARD_ORIGIN")
+
+    # Secure cookies require HTTPS, which local dev does not have. Only ever set
+    # this false for local development.
+    session_cookie_secure: bool = Field(default=True, alias="SESSION_COOKIE_SECURE")
+
     @property
     def cors_origins_list(self) -> list[str]:
         """CORS_ORIGINS as a parsed list, splitting the comma-separated env value."""

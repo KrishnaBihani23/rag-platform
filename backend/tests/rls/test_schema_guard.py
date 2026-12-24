@@ -11,10 +11,20 @@ from __future__ import annotations
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-# The only tables allowed to have no RLS: the two GLOBAL tables (no tenant_id -
-# plans is shared catalog data, app_users can belong to many tenants) and
-# Alembic's own bookkeeping table.
-_RLS_ALLOWLIST = frozenset({"plans", "app_users", "alembic_version"})
+# The only tables allowed to have no RLS: the GLOBAL tables (no tenant_id - plans
+# is shared catalog data; app_users, user_sessions and email_verification_tokens
+# all belong to a user who may span many tenants, and the session is what
+# establishes tenant context in the first place) plus Alembic's bookkeeping table.
+# Access to these is enforced in application code, not by policy.
+_RLS_ALLOWLIST = frozenset(
+    {
+        "plans",
+        "app_users",
+        "user_sessions",
+        "email_verification_tokens",
+        "alembic_version",
+    }
+)
 
 _QUERY = text(
     """

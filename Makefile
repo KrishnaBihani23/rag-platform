@@ -1,4 +1,5 @@
-.PHONY: up down logs migrate migrate-test test lint format shell-db reset-db
+.PHONY: up down logs migrate migrate-test test lint format shell-db reset-db \
+	fe-install fe-dev fe-test fe-build
 
 -include .env
 export
@@ -39,3 +40,19 @@ reset-db:
 	@echo "WARNING: this deletes the postgres and redis data volumes. Press Ctrl+C within 5s to abort."
 	@sleep 5
 	docker compose down -v
+
+## --- frontend ---------------------------------------------------------------
+## All run inside the node container so a host Node install is not required.
+
+fe-install:
+	docker compose run --rm --no-deps frontend npm install
+
+fe-dev:
+	docker compose up -d frontend
+	docker compose logs -f frontend
+
+fe-test:
+	docker compose run --rm --no-deps frontend sh -c "npm run lint && npm run typecheck && npm test"
+
+fe-build:
+	docker compose run --rm --no-deps frontend npm run build

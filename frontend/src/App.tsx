@@ -1,0 +1,36 @@
+import { Route, Routes } from 'react-router-dom';
+
+import { AppShell } from '@/components/AppShell';
+import { RedirectIfAuthenticated, RequireAuth } from '@/components/RequireAuth';
+import { ComingSoonPage } from '@/pages/ComingSoon';
+import { LoginPage } from '@/pages/Login';
+import { OverviewPage } from '@/pages/Overview';
+import { SignupPage } from '@/pages/Signup';
+import { VerifyEmailPage } from '@/pages/VerifyEmail';
+
+export function App() {
+  return (
+    <Routes>
+      {/* Verification links are opened from an email, possibly while signed out. */}
+      <Route path="/verify-email" element={<VerifyEmailPage />} />
+
+      <Route element={<RedirectIfAuthenticated />}>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/signup" element={<SignupPage />} />
+      </Route>
+
+      <Route element={<RequireAuth />}>
+        <Route element={<AppShell />}>
+          <Route index element={<OverviewPage />} />
+          <Route path="/sources" element={<ComingSoonPage title="Sources" />} />
+          <Route path="/chatbot" element={<ComingSoonPage title="Chatbot" />} />
+          <Route path="/conversations" element={<ComingSoonPage title="Conversations" />} />
+          <Route path="/analytics" element={<ComingSoonPage title="Analytics" />} />
+          <Route path="/settings" element={<ComingSoonPage title="Settings" />} />
+        </Route>
+      </Route>
+
+      <Route path="*" element={<ComingSoonPage title="Page not found" />} />
+    </Routes>
+  );
+}

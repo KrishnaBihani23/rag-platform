@@ -8,7 +8,8 @@
 
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet("up", "down", "logs", "migrate", "migrate-test", "test", "lint", "format", "shell-db", "reset-db")]
+    [ValidateSet("up", "down", "logs", "migrate", "migrate-test", "test", "lint", "format",
+        "shell-db", "reset-db", "fe-install", "fe-dev", "fe-test", "fe-build")]
     [string]$Target
 )
 
@@ -70,6 +71,21 @@ function Invoke-ResetDb {
     docker compose down -v
 }
 
+# --- frontend: run inside the node container, no host Node install needed ---
+
+function Invoke-FeInstall { docker compose run --rm --no-deps frontend npm install }
+
+function Invoke-FeDev {
+    docker compose up -d frontend
+    docker compose logs -f frontend
+}
+
+function Invoke-FeTest {
+    docker compose run --rm --no-deps frontend sh -c "npm run lint && npm run typecheck && npm test"
+}
+
+function Invoke-FeBuild { docker compose run --rm --no-deps frontend npm run build }
+
 switch ($Target) {
     "up"           { Invoke-Up }
     "down"         { Invoke-Down }
@@ -81,4 +97,8 @@ switch ($Target) {
     "format"       { Invoke-Format }
     "shell-db"     { Invoke-ShellDb }
     "reset-db"     { Invoke-ResetDb }
+    "fe-install"   { Invoke-FeInstall }
+    "fe-dev"       { Invoke-FeDev }
+    "fe-test"      { Invoke-FeTest }
+    "fe-build"     { Invoke-FeBuild }
 }
