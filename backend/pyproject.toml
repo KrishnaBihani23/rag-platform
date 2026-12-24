@@ -51,3 +51,6 @@ exclude = ["tests/", "alembic/"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# `slow` is a label, not an exclusion: these tests still run by default and in CI.
+# Deselect locally with `-m "not slow"` when iterating.
+markers = ["slow: takes seconds, not milliseconds (large data volumes)"]

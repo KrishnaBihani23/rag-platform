@@ -31,11 +31,28 @@ async def get_pgvector_version(session: AsyncSession) -> str | None:
     return str(version) if version is not None else None
 
 
-async def _supports_iterative_scan(session: AsyncSession) -> bool:
+# Detected once per process and cached: the server's pgvector version cannot
+# change under a running process without a restart, so asking on every search was
+# an extra round trip per query for a constant.
+_iterative_scan_supported: bool | None = None
+
+
+async def init_vector_support(session: AsyncSession) -> bool:
+    """Detects and caches iterative-scan support. Safe to call at startup; also
+    called lazily on first search so the app does not need a live database
+    connection just to boot."""
+    global _iterative_scan_supported
     version_str = await get_pgvector_version(session)
-    if version_str is None:
-        return False
-    return _parse_version(version_str) >= _ITERATIVE_SCAN_MIN_VERSION
+    _iterative_scan_supported = (
+        version_str is not None and _parse_version(version_str) >= _ITERATIVE_SCAN_MIN_VERSION
+    )
+    return _iterative_scan_supported
+
+
+async def _supports_iterative_scan(session: AsyncSession) -> bool:
+    if _iterative_scan_supported is None:
+        return await init_vector_support(session)
+    return _iterative_scan_supported
 
 
 async def search_chunks_by_embedding(

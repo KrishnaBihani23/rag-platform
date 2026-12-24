@@ -10,11 +10,14 @@ app.modules.retrieval.search) is doing its job.
 
 from __future__ import annotations
 
+import pytest
+
 from app.core.tenancy import tenant_session
 from app.modules.retrieval.search import search_chunks_by_embedding
 from tests.rls.helpers import add_bulk_chunks, random_embedding, seed_tenant
 
 
+@pytest.mark.slow
 async def test_small_tenant_gets_full_k_results_despite_large_shared_index() -> None:
     tenant_a = await seed_tenant("Small Tenant", "small-tenant@example.com")
     tenant_b = await seed_tenant("Big Tenant", "big-tenant@example.com")

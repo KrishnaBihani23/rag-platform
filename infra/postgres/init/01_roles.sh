@@ -18,21 +18,35 @@ set -euo pipefail
 # of how many databases end up initialized below.
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
     -- rag_owner: owns the schema/tables. Used ONLY by Alembic migrations, never at runtime.
-    -- BYPASSRLS: rag_owner itself never queries tenant tables directly (DDL only),
-    -- but Day 2's resolve_site_key() SECURITY DEFINER function runs as this role,
-    -- and bots has FORCE ROW LEVEL SECURITY - which applies even to the table
-    -- owner - so without BYPASSRLS that function could never see any bot, for any
-    -- site_key. This grant cannot be made later from a migration: altering a
-    -- role's own attributes requires CREATEROLE, which rag_owner deliberately
-    -- does not have. rag_app (the only role the app/worker ever connect as) stays
-    -- NOBYPASSRLS, so tenant isolation for every actual request is unaffected.
+    -- Deliberately NOBYPASSRLS: it owns every tenant table, and those tables have
+    -- FORCE ROW LEVEL SECURITY, so even the owner is subject to the policies. The
+    -- one read path that must see across tenants (resolve_site_key) runs as
+    -- rag_resolver instead - see below.
     DO \$\$
     BEGIN
         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rag_owner') THEN
-            CREATE ROLE rag_owner WITH LOGIN BYPASSRLS PASSWORD '${RAG_OWNER_PASSWORD}';
+            CREATE ROLE rag_owner WITH LOGIN NOBYPASSRLS PASSWORD '${RAG_OWNER_PASSWORD}';
         END IF;
     END
     \$\$;
+    -- Idempotent for clusters created before this role attribute was corrected.
+    ALTER ROLE rag_owner NOBYPASSRLS;
+
+    -- rag_resolver: owns ONLY the resolve_site_key() SECURITY DEFINER function, so
+    -- the public widget can turn a site_key into a tenant_id before any tenant
+    -- context exists. NOLOGIN (nothing ever connects as it) and NOBYPASSRLS - it
+    -- still goes through RLS, and reaches bots solely via the narrow
+    -- bots_site_key_resolver SELECT policy plus a column-level grant on 4 columns
+    -- (see migration 0004_security_hardening). Granting it TO rag_owner lets the
+    -- migration transfer function ownership to it.
+    DO \$\$
+    BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rag_resolver') THEN
+            CREATE ROLE rag_resolver WITH NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+        END IF;
+    END
+    \$\$;
+    GRANT rag_resolver TO rag_owner;
 
     -- rag_app: runtime role used by the API and Celery workers.
     -- NOSUPERUSER + NOBYPASSRLS is essential: Day 2's Row-Level Security policies must

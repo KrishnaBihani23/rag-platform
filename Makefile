@@ -21,7 +21,9 @@ migrate:
 migrate-test:
 	docker compose run --rm -e MIGRATION_DATABASE_URL=$${TEST_MIGRATION_DATABASE_URL} api alembic upgrade head
 
+## The celery worker integration test needs a real worker listening on Redis.
 test: migrate-test
+	docker compose up -d worker
 	docker compose run --rm -e DATABASE_URL -e MIGRATION_DATABASE_URL -e TEST_DATABASE_URL -e TEST_MIGRATION_DATABASE_URL api pytest -v
 
 lint:

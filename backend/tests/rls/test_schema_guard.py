@@ -71,3 +71,60 @@ async def test_allowlisted_tables_actually_exist(test_engine: AsyncEngine) -> No
             ).all()
         }
     assert existing >= _RLS_ALLOWLIST
+
+
+# --- Part 0.1 guards: privileged roles and SECURITY DEFINER ownership --------
+
+# The only role allowed to own a SECURITY DEFINER function. Such a function runs
+# with its owner's privileges, so an unreviewed owner (especially one that owns
+# the tables, like rag_owner) is a standing tenant-isolation bypass.
+_SECURITY_DEFINER_OWNER_ALLOWLIST = frozenset({"rag_resolver"})
+
+
+async def test_no_application_role_can_bypass_rls(test_engine: AsyncEngine) -> None:
+    """Only the cluster superuser may have rolbypassrls. Any application role with
+    it would skip every tenant policy on every statement it ever runs."""
+    async with test_engine.connect() as conn:
+        offenders = (
+            (
+                await conn.execute(
+                    text(
+                        "SELECT rolname FROM pg_roles "
+                        "WHERE rolbypassrls AND NOT rolsuper ORDER BY rolname"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert list(offenders) == [], f"non-superuser roles with BYPASSRLS: {list(offenders)}"
+
+
+async def test_security_definer_functions_have_allowlisted_owners(
+    test_engine: AsyncEngine,
+) -> None:
+    async with test_engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    """
+                    SELECT p.proname, r.rolname
+                    FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                    JOIN pg_roles r ON r.oid = p.proowner
+                    WHERE n.nspname = 'public' AND p.prosecdef
+                    ORDER BY p.proname
+                    """
+                )
+            )
+        ).all()
+
+    assert rows, "expected at least resolve_site_key to be SECURITY DEFINER"
+    offenders = [
+        f"{proname} owned by {rolname}"
+        for proname, rolname in rows
+        if rolname not in _SECURITY_DEFINER_OWNER_ALLOWLIST
+    ]
+    assert not offenders, "SECURITY DEFINER functions with non-allowlisted owners: " + str(
+        offenders
+    )

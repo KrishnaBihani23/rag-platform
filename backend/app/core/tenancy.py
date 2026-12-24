@@ -6,7 +6,7 @@ built on (see 0003_rls_policies). They are ALWAYS set with `set_config(..., true
 (transaction-local) through a parameterised statement, never a plain session-level
 SET and never string-formatted SQL - a session-level SET would leak the context
 into whatever transaction runs next on a pooled connection; see
-test_no_leakage_across_pooled_connection for the test that guards against this.
+test_pool_leakage.py for the test that guards against this.
 
 The app and workers only ever connect as rag_app (DATABASE_URL) - never rag_owner
 (MIGRATION_DATABASE_URL, migrations only, see app.core.config.Settings).
@@ -21,8 +21,10 @@ from typing import TypeVar
 from uuid import UUID
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
+from app.core.config import get_settings
 from app.core.db import async_session_factory
 
 _SET_TENANT_AND_USER = text(
@@ -33,16 +35,24 @@ _SET_USER_ONLY = text("SELECT set_config('app.user_id', :user_id, true)")
 
 T = TypeVar("T")
 
+SessionFactory = async_sessionmaker[AsyncSession]
+
 
 @asynccontextmanager
 async def tenant_session(
-    tenant_id: UUID, user_id: UUID | None = None
+    tenant_id: UUID,
+    user_id: UUID | None = None,
+    *,
+    session_factory: SessionFactory | None = None,
 ) -> AsyncGenerator[AsyncSession, None]:
     """Opens one transaction scoped to `tenant_id` (and optionally `user_id`).
 
     Commits on normal exit, rolls back on any exception (via session.begin()).
+    `session_factory` overrides the process-wide one - used by the Celery bridge
+    below, which needs a factory bound to the event loop the task runs on.
     """
-    async with async_session_factory() as session, session.begin():
+    factory = session_factory or async_session_factory
+    async with factory() as session, session.begin():
         await session.execute(
             _SET_TENANT_AND_USER,
             {"tenant_id": str(tenant_id), "user_id": str(user_id) if user_id else ""},
@@ -54,7 +64,7 @@ async def tenant_session(
 async def user_session(user_id: UUID) -> AsyncGenerator[AsyncSession, None]:
     """Opens one transaction with only app.user_id set (no tenant_id) - for
     "list my tenants" style queries, which rely on the tenants/memberships
-    policies' membership-based USING clause rather than tenant scoping."""
+    SELECT policies' membership branch rather than tenant scoping."""
     async with async_session_factory() as session, session.begin():
         await session.execute(_SET_USER_ONLY, {"user_id": str(user_id)})
         yield session
@@ -66,11 +76,32 @@ def run_in_tenant_session(
     user_id: UUID | None = None,
 ) -> T:
     """Sync bridge for Celery tasks (which are sync) to run async work inside a
-    tenant_session. Each call opens its own event loop and connection, matching a
-    Celery task's typical one-task-one-DB-round-trip shape."""
+    tenant_session.
+
+    Each call runs on its own event loop (asyncio.run) and therefore builds its
+    OWN engine with NullPool, disposed before the loop closes. This is the whole
+    point: an AsyncEngine's connection pool caches connections bound to the loop
+    that created them, so reusing the process-wide engine (app.core.db.engine)
+    across per-task asyncio.run() loops fails on the second task with
+    "attached to a different loop". NullPool means nothing is cached to leak
+    into the next loop.
+
+    The cost is one connection handshake per task, which is negligible next to
+    the work a background task actually does, and it keeps the worker correct
+    under any Celery pool (prefork, threads, solo) without having to own an
+    event loop's lifecycle.
+    """
 
     async def _run() -> T:
-        async with tenant_session(tenant_id, user_id) as session:
-            return await work(session)
+        settings = get_settings()
+        engine = create_async_engine(settings.database_url, poolclass=NullPool)
+        try:
+            factory: SessionFactory = async_sessionmaker(
+                bind=engine, expire_on_commit=False, class_=AsyncSession
+            )
+            async with tenant_session(tenant_id, user_id, session_factory=factory) as session:
+                return await work(session)
+        finally:
+            await engine.dispose()
 
     return asyncio.run(_run())
