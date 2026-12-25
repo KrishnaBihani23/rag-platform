@@ -10,6 +10,10 @@ from celery import Celery
 from app import models as _models  # noqa: F401
 from app.core.config import get_settings
 
+# Registers the worker_process_init hook that preloads tiktoken and warms the
+# embedding connection in each forked child. See app/workers/startup.py.
+from app.workers import startup as _startup  # noqa: F401
+
 _settings = get_settings()
 
 celery_app = Celery(

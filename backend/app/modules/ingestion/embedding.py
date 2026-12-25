@@ -23,9 +23,13 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
+import threading
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Final
 
+import httpx
 import structlog
 from tenacity import (
     retry,
@@ -38,12 +42,72 @@ from app.core.config import EMBEDDING_DIMENSIONS, get_settings
 
 logger = structlog.get_logger(__name__)
 
+# litellm otherwise downloads model_prices_and_context_window.json from GitHub the
+# first time it is used, which measured at ~21s of cold start and makes every
+# worker depend on GitHub being reachable. The package ships the same file; this
+# tells litellm to use it. Set before litellm is imported anywhere - it is read at
+# import time, not per call.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
 # The provider is asked for this many texts at a time. Large enough that a big
 # document is a handful of calls, small enough to stay inside request size limits
 # and to lose little work when one batch fails.
 EMBED_BATCH_SIZE: Final[int] = 64
 EMBED_TIMEOUT_SECONDS: Final[float] = 60.0
 MAX_EMBED_ATTEMPTS: Final[int] = 4
+
+# How many batches may be in flight at once. Bounded, not unlimited: the provider
+# rate-limits, and an unbounded fan-out on a 2,000-chunk document would earn a
+# wall of 429s that the retry logic then has to dig out of.
+_CONNECTION_POOL_HEADROOM: Final[int] = 4
+
+_client_lock = threading.Lock()
+_shared_client: httpx.Client | None = None
+
+
+def pool_limits() -> httpx.Limits:
+    """The connection-pool configuration, exposed so it can be asserted on.
+
+    httpx does not expose the limits of a constructed Client, and reaching into
+    its private transport would be a test that breaks on an httpx upgrade without
+    anything actually being wrong.
+    """
+    concurrency = get_settings().embedding_concurrency
+    return httpx.Limits(
+        # Enough connections for every concurrent batch, plus headroom.
+        max_connections=concurrency + _CONNECTION_POOL_HEADROOM,
+        max_keepalive_connections=concurrency + _CONNECTION_POOL_HEADROOM,
+        keepalive_expiry=120.0,
+    )
+
+
+def shared_http_client() -> httpx.Client:
+    """One pooled HTTP client for the whole process.
+
+    litellm caches its provider clients internally, so connections were already
+    being reused (measured: zero new TCP connects after the first call). This makes
+    that a property of OUR code rather than of litellm's cache, which is keyed on
+    call parameters and could change between versions - see
+    test_embedding_client.py, which fails if a connection is ever reopened.
+    """
+    global _shared_client
+    with _client_lock:
+        if _shared_client is None:
+            _shared_client = httpx.Client(
+                timeout=httpx.Timeout(EMBED_TIMEOUT_SECONDS, connect=10.0),
+                limits=pool_limits(),
+            )
+        return _shared_client
+
+
+def reset_shared_http_client() -> None:
+    """Closes the pooled client. For tests, and for a forked worker child that must
+    not inherit its parent's sockets."""
+    global _shared_client
+    with _client_lock:
+        if _shared_client is not None:
+            _shared_client.close()
+            _shared_client = None
 
 
 class EmbeddingError(Exception):
@@ -198,6 +262,10 @@ class LiteLLMEmbedder(Embedder):
     def _call(self, texts: list[str]) -> list[list[float]]:
         import litellm
 
+        # litellm's own HTTP handler uses this session when set, so the pool is
+        # ours rather than incidental.
+        litellm.client_session = shared_http_client()
+
         kwargs: dict[str, Any] = {
             "model": self._model,
             "input": texts,
@@ -235,23 +303,68 @@ class LiteLLMEmbedder(Embedder):
         return self._call(texts)
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        """Embeds every text, in batches, up to `embedding_concurrency` at a time.
+
+        ORDER IS PART OF THE CONTRACT: callers zip the result back onto their
+        chunks positionally, so a reordered result would silently attach the wrong
+        vector to the wrong chunk - a bug that produces no error and ruins every
+        answer. Results are therefore written back into a pre-sized slot per batch,
+        never appended as they complete.
+
+        Retry behaviour is unchanged and per batch: one slow batch being retried
+        does not hold up the others, and a permanently failing batch fails the
+        whole call, as before.
+        """
         if not texts:
             return []
-        vectors: list[list[float]] = []
-        for start in range(0, len(texts), EMBED_BATCH_SIZE):
-            batch = texts[start : start + EMBED_BATCH_SIZE]
-            logger.info(
-                "embedding_batch",
-                model=self._model,
-                batch_size=len(batch),
-                offset=start,
-                total=len(texts),
-            )
-            vectors.extend(self._call_with_retries(batch))
+
+        batches = [
+            texts[start : start + EMBED_BATCH_SIZE]
+            for start in range(0, len(texts), EMBED_BATCH_SIZE)
+        ]
+        concurrency = max(1, min(get_settings().embedding_concurrency, len(batches)))
+
+        logger.info(
+            "embedding_started",
+            model=self._model,
+            texts=len(texts),
+            batches=len(batches),
+            concurrency=concurrency,
+        )
+
+        if concurrency == 1 or len(batches) == 1:
+            results = [self._call_with_retries(batch) for batch in batches]
+        else:
+            # One slot per batch, filled by index. ThreadPoolExecutor.map would also
+            # preserve order, but this keeps the per-batch failure boundary obvious.
+            results = [[] for _ in batches]
+            with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="embed") as pool:
+                futures = {
+                    pool.submit(self._call_with_retries, batch): index
+                    for index, batch in enumerate(batches)
+                }
+                for future in futures:
+                    # .result() re-raises inside this thread, so a permanent error
+                    # still propagates to the caller unchanged.
+                    results[futures[future]] = future.result()
+
+        vectors = [vector for batch_result in results for vector in batch_result]
         return self._validate(vectors, len(texts))
 
     def embed_query(self, text: str) -> list[float]:
         return self._validate(self._call_with_retries([text]), 1)[0]
+
+    def warm_up(self) -> None:
+        """Opens the TLS connection and loads litellm's own lazy state.
+
+        Called once per worker process so the first real document does not pay for
+        it. Failures are logged and swallowed: a warm-up is an optimisation, and a
+        provider that is down at boot must not stop the worker from starting.
+        """
+        try:
+            self.embed_query("warm up")
+        except Exception as exc:  # noqa: BLE001 - optimisation only
+            logger.warning("embedder_warm_up_failed", error=str(exc))
 
 
 class FakeEmbedder(Embedder):

@@ -23,6 +23,11 @@ ENV PATH="/opt/venv/bin:${PATH}"
 # used. Baking it in at build time means neither a container nor CI ever needs
 # egress to count tokens - and a token count is on the critical path of every
 # ingestion job, so a network failure there would fail real work.
+# litellm downloads its model-cost map from GitHub on first use unless told to use
+# the copy it already ships (~21s of cold start, and a hard dependency on GitHub
+# being reachable from every worker).
+ENV LITELLM_LOCAL_MODEL_COST_MAP=True
+
 ENV TIKTOKEN_CACHE_DIR=/opt/tiktoken-cache
 RUN mkdir -p "${TIKTOKEN_CACHE_DIR}" \
     && python -c "import tiktoken; tiktoken.get_encoding('cl100k_base').encode('warm the cache')"

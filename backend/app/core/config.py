@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     # "litellm" (real provider) or "fake" (deterministic, offline). The real-worker
     # integration test sets this to "fake" so it never spends a key.
     embedder: str = Field(default="litellm", alias="EMBEDDER")
+    # How many embedding batches may be in flight at once. Bounded because the
+    # provider rate-limits: an unbounded fan-out earns a wall of 429s.
+    embedding_concurrency: int = Field(default=4, ge=1, le=32, alias="EMBEDDING_CONCURRENCY")
 
     @property
     def max_upload_bytes(self) -> int:
