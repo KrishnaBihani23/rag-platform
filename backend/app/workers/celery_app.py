@@ -12,7 +12,10 @@ celery_app = Celery(
     "rag_platform",
     broker=_settings.redis_url,
     backend=_settings.redis_url,
-    include=["app.workers.tasks.system"],
+    include=[
+        "app.workers.tasks.system",
+        "app.workers.tasks.auth",
+    ],
 )
 
 celery_app.conf.update(

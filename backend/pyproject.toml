@@ -53,6 +53,10 @@ exclude = ["tests/", "alembic/"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# Explicit rather than defaulted: pytest-asyncio warns that the implicit default
+# is changing, and a per-test loop is what the suite already relies on (several
+# fixtures build loop-bound resources - see tests/auth/conftest.py).
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 # `slow` is a label, not an exclusion: these tests still run by default and in CI.
 # Deselect locally with `-m "not slow"` when iterating.

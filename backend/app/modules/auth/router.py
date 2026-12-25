@@ -185,6 +185,19 @@ async def _load_user(user_id: UUID) -> AppUser | None:
 @router.post("/signup", status_code=status.HTTP_201_CREATED)
 async def signup(payload: SignupRequest, request: Request, response: Response) -> MeResponse:
     email = payload.email.strip().lower()
+    ip = _client_ip(request)
+
+    if not (await ratelimit.check_signup_allowed(ip)).allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many accounts created from this network. Try again later.",
+        )
+
+    # Counted before any work, so EVERY attempt counts - including one that goes
+    # on to fail. A duplicate-email attempt is refused with 409, which makes this
+    # endpoint a user-enumeration oracle; capping attempts caps that too, and an
+    # attempt that dies mid-way still consumed what this limit protects.
+    await ratelimit.record_signup(ip)
 
     async with global_session_factory() as session:
         existing = await session.scalar(
@@ -216,7 +229,7 @@ async def signup(payload: SignupRequest, request: Request, response: Response) -
             session,
             user_id=created.user_id,
             active_tenant_id=created.tenant_id,
-            ip=_client_ip(request),
+            ip=ip,
             user_agent=request.headers.get("user-agent"),
         )
 

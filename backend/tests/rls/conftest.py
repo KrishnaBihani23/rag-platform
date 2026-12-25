@@ -51,8 +51,10 @@ def test_migration_database_url() -> str:
     return os.environ["TEST_MIGRATION_DATABASE_URL"]
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture
 async def test_engine(test_database_url: str) -> AsyncGenerator[AsyncEngine, None]:
+    """Function-scoped: an AsyncEngine's pool is bound to the loop that created
+    it, and each test gets its own loop."""
     engine = create_async_engine(test_database_url, pool_pre_ping=True)
     yield engine
     await engine.dispose()

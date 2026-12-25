@@ -54,8 +54,10 @@ def dashboard_origin() -> str:
     return get_settings().dashboard_origin
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture
 async def auth_engine() -> AsyncGenerator[AsyncEngine, None]:
+    """Function-scoped: an AsyncEngine's pool is bound to the loop that created
+    it, and each test gets its own loop."""
     engine = create_async_engine(os.environ["TEST_DATABASE_URL"], pool_pre_ping=True)
     yield engine
     await engine.dispose()

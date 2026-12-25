@@ -23,6 +23,13 @@ MAX_FAILED_LOGINS_PER_IP = 20
 RESEND_WINDOW_SECONDS = 60 * 60
 MAX_RESEND_PER_EMAIL = 3
 
+# Signup creates a tenant, a user, a subscription, a knowledge base and a bot, so
+# an unthrottled endpoint is a cheap way to fill the database. Per IP only: there
+# is no account to key on yet, and keying on email would let one attacker burn
+# through unlimited addresses.
+SIGNUP_WINDOW_SECONDS = 60 * 60
+MAX_SIGNUPS_PER_IP = 5
+
 
 @dataclass(frozen=True)
 class RateLimitDecision:
@@ -62,6 +69,10 @@ def _resend_key(email: str) -> str:
     return f"ratelimit:resend:email:{email.strip().lower()}"
 
 
+def _signup_key(ip: str) -> str:
+    return f"ratelimit:signup:ip:{ip}"
+
+
 async def check_login_allowed(email: str, ip: str | None) -> RateLimitDecision:
     """Checked BEFORE verifying the password, so a locked-out attacker cannot
     keep guessing, and so the response never reveals whether the guess was
@@ -92,3 +103,16 @@ async def check_resend_allowed(email: str) -> RateLimitDecision:
 
 async def record_resend(email: str) -> None:
     await _increment(_resend_key(email), RESEND_WINDOW_SECONDS)
+
+
+async def check_signup_allowed(ip: str | None) -> RateLimitDecision:
+    """Unlike login, SUCCESSFUL signups are counted too - the thing being limited
+    is account creation itself, not guessing."""
+    if ip and await _count(_signup_key(ip)) >= MAX_SIGNUPS_PER_IP:
+        return RateLimitDecision(allowed=False, scope="ip")
+    return RateLimitDecision(allowed=True)
+
+
+async def record_signup(ip: str | None) -> None:
+    if ip:
+        await _increment(_signup_key(ip), SIGNUP_WINDOW_SECONDS)

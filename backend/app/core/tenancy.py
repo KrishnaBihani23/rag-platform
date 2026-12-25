@@ -38,6 +38,8 @@ T = TypeVar("T")
 SessionFactory = async_sessionmaker[AsyncSession]
 
 
+
+
 @asynccontextmanager
 async def tenant_session(
     tenant_id: UUID,
@@ -70,6 +72,24 @@ async def user_session(user_id: UUID) -> AsyncGenerator[AsyncSession, None]:
         yield session
 
 
+@asynccontextmanager
+async def task_engine_session() -> AsyncGenerator[SessionFactory, None]:
+    """A session factory on an engine built for THIS event loop, torn down with it.
+
+    See run_in_tenant_session for why the process-wide engine cannot be reused
+    across per-task asyncio.run() loops.
+
+    Shared by the sync bridges below, each of which needs an engine scoped to the
+    one event loop its asyncio.run() creates.
+    """
+    settings = get_settings()
+    engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    try:
+        yield async_sessionmaker(bind=engine, expire_on_commit=False, class_=AsyncSession)
+    finally:
+        await engine.dispose()
+
+
 def run_in_tenant_session(
     tenant_id: UUID,
     work: Callable[[AsyncSession], Awaitable[T]],
@@ -93,15 +113,31 @@ def run_in_tenant_session(
     """
 
     async def _run() -> T:
-        settings = get_settings()
-        engine = create_async_engine(settings.database_url, poolclass=NullPool)
-        try:
-            factory: SessionFactory = async_sessionmaker(
-                bind=engine, expire_on_commit=False, class_=AsyncSession
-            )
-            async with tenant_session(tenant_id, user_id, session_factory=factory) as session:
-                return await work(session)
-        finally:
-            await engine.dispose()
+        async with (
+            task_engine_session() as factory,
+            tenant_session(tenant_id, user_id, session_factory=factory) as session,
+        ):
+            return await work(session)
+
+    return asyncio.run(_run())
+
+
+def run_in_global_session(work: Callable[[AsyncSession], Awaitable[T]]) -> T:
+    """Sync bridge for Celery tasks that touch only the GLOBAL (non-RLS) tables.
+
+    No tenant context is set, deliberately: user_sessions, email_verification_tokens
+    and plans have no tenant_id and no policies, and a maintenance task that spans
+    every user has no single tenant to claim. Never use this for a tenant-scoped
+    table - with no `app.tenant_id` set, the policies match nothing and the query
+    silently returns (or affects) zero rows.
+    """
+
+    async def _run() -> T:
+        async with (
+            task_engine_session() as factory,
+            factory() as session,
+            session.begin(),
+        ):
+            return await work(session)
 
     return asyncio.run(_run())
