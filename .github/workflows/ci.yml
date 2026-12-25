@@ -86,7 +86,8 @@ jobs:
           uv run python -c "import tiktoken; tiktoken.get_encoding('cl100k_base').encode('warm')"
 
       - name: Create roles (service containers don't run docker-entrypoint-initdb.d)
-        run: psql -h localhost -U postgres -d rag_platform -v ON_ERROR_STOP=1 -f /dev/stdin <<'EOSQL'
+        run: |
+          psql -h localhost -U postgres -d rag_platform -v ON_ERROR_STOP=1 -f /dev/stdin <<'EOSQL'
           DO $$ BEGIN
             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rag_owner') THEN
               CREATE ROLE rag_owner WITH LOGIN NOBYPASSRLS PASSWORD '${{ env.RAG_OWNER_PASSWORD }}';
@@ -110,7 +111,8 @@ jobs:
         run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"${{ env.POSTGRES_TEST_DB }}\";"
 
       - name: Initialize rag_platform (extensions, schema ownership, default privileges)
-        run: psql -h localhost -U postgres -d rag_platform -v ON_ERROR_STOP=1 -f /dev/stdin <<'EOSQL'
+        run: |
+          psql -h localhost -U postgres -d rag_platform -v ON_ERROR_STOP=1 -f /dev/stdin <<'EOSQL'
           CREATE EXTENSION IF NOT EXISTS vector;
           CREATE EXTENSION IF NOT EXISTS pgcrypto;
           GRANT CONNECT ON DATABASE rag_platform TO rag_owner, rag_app;
@@ -121,7 +123,8 @@ jobs:
           EOSQL
 
       - name: Initialize rag_test (extensions, schema ownership, default privileges)
-        run: psql -h localhost -U postgres -d rag_test -v ON_ERROR_STOP=1 -f /dev/stdin <<'EOSQL'
+        run: |
+          psql -h localhost -U postgres -d rag_test -v ON_ERROR_STOP=1 -f /dev/stdin <<'EOSQL'
           CREATE EXTENSION IF NOT EXISTS vector;
           CREATE EXTENSION IF NOT EXISTS pgcrypto;
           GRANT CONNECT ON DATABASE rag_test TO rag_owner, rag_app;
