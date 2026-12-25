@@ -23,6 +23,29 @@ dependencies = [
     # Required by kombu's redis transport (celery broker) at runtime; not pulled in
     # transitively by a minimal `--no-dev` install, so it must be declared explicitly.
     "packaging==24.2",
+    # Multipart form parsing - required by FastAPI's UploadFile (file uploads).
+    "python-multipart==0.0.20",
+    # --- ingestion ---
+    # Real content-type detection from magic bytes. Pure Python, so unlike
+    # python-magic it needs no libmagic system package in the image.
+    "filetype==1.2.0",
+    # PDF text + table extraction (MIT). Explicitly NOT PyMuPDF, which is AGPL.
+    "pdfplumber==0.11.4",
+    # Fallback plain-text PDF extraction when pdfplumber fails on a page.
+    "pypdfium2==4.30.0",
+    "python-docx==1.1.2",
+    # Encoding detection for txt/md (UTF-8 vs Windows-1252 vs anything else).
+    "charset-normalizer==3.4.0",
+    # Token counting for the chunker. Its encoding file is baked into the image at
+    # build time (see Dockerfile/TIKTOKEN_CACHE_DIR) so no container ever needs
+    # network access to count tokens.
+    "tiktoken==0.8.0",
+    # Provider-agnostic embedding client; EMBEDDING_MODEL is in its
+    # "<provider>/<model>" form.
+    # 1.56.x caps httpx below 0.28, which the test client needs; this is the first
+    # line that lifts that cap.
+    "litellm==1.95.1",
+    "tenacity==9.0.0",
 ]
 
 [dependency-groups]
@@ -32,6 +55,8 @@ dev = [
     "httpx==0.28.1",
     "ruff==0.8.4",
     "mypy==1.14.0",
+    # Generates PDF fixtures inside the tests, so no binary samples are committed.
+    "reportlab==4.2.5",
 ]
 
 [tool.uv]
@@ -60,4 +85,10 @@ asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 # `slow` is a label, not an exclusion: these tests still run by default and in CI.
 # Deselect locally with `-m "not slow"` when iterating.
-markers = ["slow: takes seconds, not milliseconds (large data volumes)"]
+# `live` IS an exclusion: it calls a real, paid embedding API. Opt in with
+# `-m live`; CI runs with the default addopts below and never does.
+markers = [
+    "slow: takes seconds, not milliseconds (large data volumes)",
+    "live: calls a real external API; needs EMBEDDING_API_KEY, excluded by default",
+]
+addopts = "-m 'not live'"

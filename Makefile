@@ -22,10 +22,16 @@ migrate:
 migrate-test:
 	docker compose run --rm -e MIGRATION_DATABASE_URL=$${TEST_MIGRATION_DATABASE_URL} api alembic upgrade head
 
-## The celery worker integration test needs a real worker listening on Redis.
+## The real-worker integration tests need a worker that shares the TEST database
+## and broker database - see the worker-test service in docker-compose.yml.
+## DATABASE_URL and REDIS_URL are overridden for the test run to match it.
 test: migrate-test
-	docker compose up -d worker
-	docker compose run --rm -e DATABASE_URL -e MIGRATION_DATABASE_URL -e TEST_DATABASE_URL -e TEST_MIGRATION_DATABASE_URL api pytest -v
+	docker compose up -d worker-test
+	docker compose run --rm \
+		-e DATABASE_URL=$${TEST_DATABASE_URL} \
+		-e REDIS_URL=redis://redis:6379/1 \
+		-e MIGRATION_DATABASE_URL -e TEST_DATABASE_URL -e TEST_MIGRATION_DATABASE_URL \
+		api pytest -v
 
 lint:
 	docker compose run --rm api sh -c "ruff check . && ruff format --check . && mypy app/"

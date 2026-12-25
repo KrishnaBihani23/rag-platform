@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from celery import Celery
 
+# Registers every ORM model, so a task that touches `chunks` can resolve its
+# foreign key to `tenants` even though no task imports the tenants module. See
+# app/models.py - this is the import that stops it being "unused".
+from app import models as _models  # noqa: F401
 from app.core.config import get_settings
 
 _settings = get_settings()
@@ -15,6 +19,7 @@ celery_app = Celery(
     include=[
         "app.workers.tasks.system",
         "app.workers.tasks.auth",
+        "app.workers.tasks.ingestion",
     ],
 )
 

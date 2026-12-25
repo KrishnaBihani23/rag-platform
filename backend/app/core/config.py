@@ -42,6 +42,27 @@ class Settings(BaseSettings):
     # this false for local development.
     session_cookie_secure: bool = Field(default=True, alias="SESSION_COOKIE_SECURE")
 
+    # --- uploads -------------------------------------------------------------
+    max_upload_mb: int = Field(default=20, alias="MAX_UPLOAD_MB")
+    upload_dir: str = Field(default="/data/uploads", alias="UPLOAD_DIR")
+
+    # --- embeddings ----------------------------------------------------------
+    # litellm's "<provider>/<model>" form, e.g. openai/text-embedding-3-small.
+    embedding_model: str = Field(default="openai/text-embedding-3-small", alias="EMBEDDING_MODEL")
+    embedding_api_key: str = Field(default="", alias="EMBEDDING_API_KEY")
+    # Any OpenAI-compatible base URL. Empty means the provider's own default.
+    embedding_api_base: str = Field(default="", alias="EMBEDDING_API_BASE")
+    # Must equal EMBEDDING_DIMENSIONS above, which is baked into chunks.embedding's
+    # column width; validated at startup by app.modules.ingestion.embedding.
+    embedding_dimension: int = Field(default=EMBEDDING_DIMENSIONS, alias="EMBEDDING_DIMENSION")
+    # "litellm" (real provider) or "fake" (deterministic, offline). The real-worker
+    # integration test sets this to "fake" so it never spends a key.
+    embedder: str = Field(default="litellm", alias="EMBEDDER")
+
+    @property
+    def max_upload_bytes(self) -> int:
+        return self.max_upload_mb * 1024 * 1024
+
     @property
     def cors_origins_list(self) -> list[str]:
         """CORS_ORIGINS as a parsed list, splitting the comma-separated env value."""

@@ -22,6 +22,24 @@ describe('parseErrorBody', () => {
     expect(error.code).toBe('unknown_error');
     expect(error.requestId).toBeNull();
   });
+
+  it('keeps the extra fields the backend attaches, without mixing them into message', () => {
+    // A duplicate upload carries the existing document's id so the dashboard can
+    // point the user at the file they already have.
+    const error = parseErrorBody(409, {
+      error: {
+        code: 'duplicate_document',
+        message: 'This file has already been uploaded to this knowledge base.',
+        request_id: 'req-9',
+        document_id: 'doc-123',
+      },
+    });
+
+    expect(error.code).toBe('duplicate_document');
+    expect(error.details).toEqual({ document_id: 'doc-123' });
+    expect(error.details.code).toBeUndefined();
+    expect(error.details.request_id).toBeUndefined();
+  });
 });
 
 describe('apiRequest', () => {

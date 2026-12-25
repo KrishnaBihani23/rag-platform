@@ -4,8 +4,9 @@ Multi-tenant "RAG-as-a-Service" platform for Indian training institutes: add a w
 PDFs, get an embeddable AI chatbot that answers with citations.
 
 **Built so far:** project skeleton, the multi-tenant schema with PostgreSQL Row-Level
-Security, authentication and tenant registration, and the dashboard shell. No crawling,
-ingestion, retrieval or widget code yet.
+Security, authentication and tenant registration, the dashboard shell, and the FILE
+ingestion pipeline (upload → extract → chunk → embed → index) with its Sources page. No
+website crawling, retrieval or widget code yet.
 
 ## Architecture
 
@@ -63,6 +64,31 @@ Opaque server-side sessions, not JWT: instant revocation and a server-controlled
 tenant. The `rs_session` cookie holds 256 bits of randomness; `user_sessions` stores only
 its SHA-256 hash. Passwords are argon2id. State-changing requests must carry the
 `DASHBOARD_ORIGIN` as their `Origin`, and failed logins are rate limited in Redis.
+
+## File ingestion
+
+Upload a PDF, Word, text, Markdown or CSV file and it becomes retrievable chunks:
+
+```
+upload → extract → normalise → chunk → embed → index
+```
+
+Three things are worth knowing before changing any of it:
+
+- **One intermediate format.** Every extractor returns the same `ExtractedDocument` of
+  `Block`s (heading / paragraph / list / table). The chunker never sees a file, which is
+  why the website crawler will be one more extractor and nothing else.
+  See [backend/app/modules/ingestion/types.py](backend/app/modules/ingestion/types.py).
+- **The extension is a claim.** The real type comes from the file's magic bytes, so an
+  `.exe` renamed to `.pdf` is rejected. The uploaded filename is stored as data and never
+  used to build a path.
+- **Chunks never cross a heading**, and each carries its heading path
+  (`Courses > Full Stack Java > Fees`). A fee under one course must never land in the same
+  chunk as another's.
+
+Embeddings go through any OpenAI-compatible provider (`EMBEDDING_MODEL`,
+`EMBEDDING_API_BASE`). Set `EMBEDDER=fake` for a deterministic offline embedder — that is
+what the tests and CI use, so neither ever needs a key.
 
 ## Commands
 

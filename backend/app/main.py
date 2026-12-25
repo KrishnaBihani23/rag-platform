@@ -5,6 +5,10 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+# Registers every ORM model so Base.metadata is complete; see app/models.py.
+# Aliased because a bare `import app.models` would bind the name `app` here and
+# shadow this module's own `app = create_app()`.
+from app import models as _models  # noqa: F401
 from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
 from app.core.csrf import OriginCheckMiddleware

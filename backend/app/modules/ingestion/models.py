@@ -52,10 +52,18 @@ class IngestionJob(UUIDPKMixin, TimestampMixin, Base):
     __tablename__ = "ingestion_jobs"
     __table_args__ = (
         ForeignKeyConstraint(["source_id", "tenant_id"], ["sources.id", "sources.tenant_id"]),
+        ForeignKeyConstraint(
+            ["document_id", "tenant_id"],
+            ["documents.id", "documents.tenant_id"],
+            ondelete="CASCADE",
+        ),
     )
 
     tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"))
     source_id: Mapped[uuid.UUID]
+    # Null for job types that cover many documents at once (a site crawl); set for
+    # the single-document types (upload, reindex).
+    document_id: Mapped[uuid.UUID | None]
     type: Mapped[str]
     status: Mapped[str]
     stats: Mapped[dict[str, object] | None] = mapped_column(JSONB)

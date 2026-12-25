@@ -50,9 +50,14 @@ function Invoke-MigrateTest {
 
 function Invoke-Test {
     Invoke-MigrateTest
-    # The celery worker integration test needs a real worker listening on Redis.
-    docker compose up -d worker
-    docker compose run --rm -e DATABASE_URL -e MIGRATION_DATABASE_URL -e TEST_DATABASE_URL -e TEST_MIGRATION_DATABASE_URL api pytest -v
+    # The real-worker integration tests need a worker sharing the TEST database and
+    # broker database - see the worker-test service in docker-compose.yml.
+    docker compose up -d worker-test
+    docker compose run --rm `
+        -e DATABASE_URL=$Env:TEST_DATABASE_URL `
+        -e REDIS_URL=redis://redis:6379/1 `
+        -e MIGRATION_DATABASE_URL -e TEST_DATABASE_URL -e TEST_MIGRATION_DATABASE_URL `
+        api pytest -v
 }
 
 function Invoke-Lint {

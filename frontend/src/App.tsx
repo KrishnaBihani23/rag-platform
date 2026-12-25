@@ -6,6 +6,7 @@ import { ComingSoonPage } from '@/pages/ComingSoon';
 import { LoginPage } from '@/pages/Login';
 import { OverviewPage } from '@/pages/Overview';
 import { SignupPage } from '@/pages/Signup';
+import { SourcesPage } from '@/pages/Sources';
 import { VerifyEmailPage } from '@/pages/VerifyEmail';
 
 export function App() {
@@ -22,7 +23,7 @@ export function App() {
       <Route element={<RequireAuth />}>
         <Route element={<AppShell />}>
           <Route index element={<OverviewPage />} />
-          <Route path="/sources" element={<ComingSoonPage title="Sources" />} />
+          <Route path="/sources" element={<SourcesPage />} />
           <Route path="/chatbot" element={<ComingSoonPage title="Chatbot" />} />
           <Route path="/conversations" element={<ComingSoonPage title="Conversations" />} />
           <Route path="/analytics" element={<ComingSoonPage title="Analytics" />} />

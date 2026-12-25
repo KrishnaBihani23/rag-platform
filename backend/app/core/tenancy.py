@@ -15,9 +15,10 @@ The app and workers only ever connect as rag_app (DATABASE_URL) - never rag_owne
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from typing import TypeVar
+from typing import Any, TypeVar
 from uuid import UUID
 
 from sqlalchemy import text
@@ -38,6 +39,31 @@ T = TypeVar("T")
 SessionFactory = async_sessionmaker[AsyncSession]
 
 
+def run_async_blocking(make_coroutine: Callable[[], Coroutine[Any, Any, T]]) -> T:
+    """Runs an async callable to completion from synchronous code.
+
+    Normally that is just asyncio.run. The extra case is a caller that ALREADY has
+    a running event loop, where asyncio.run raises "cannot be called from a
+    running event loop": the coroutine is then run on its own loop in a worker
+    thread instead.
+
+    A real Celery worker is a plain synchronous process and always takes the first
+    path. The second exists because `task_always_eager` executes a task's body
+    inline in whatever called it - which, in the API tests, is an async request
+    handler. Rather than leave the eager path broken (and the pipeline therefore
+    untestable end to end), the bridge handles both.
+
+    `make_coroutine` is a factory, not a coroutine: a coroutine object is bound to
+    nothing until awaited, but creating it on one thread and awaiting it on
+    another is a trap worth not leaving open.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(make_coroutine())
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(lambda: asyncio.run(make_coroutine())).result()
 
 
 @asynccontextmanager
@@ -79,8 +105,10 @@ async def task_engine_session() -> AsyncGenerator[SessionFactory, None]:
     See run_in_tenant_session for why the process-wide engine cannot be reused
     across per-task asyncio.run() loops.
 
-    Shared by the sync bridges below, each of which needs an engine scoped to the
-    one event loop its asyncio.run() creates.
+    Public because a multi-phase task (the ingestion pipeline) needs SEVERAL
+    transactions on one loop: marking a job running, indexing, and marking it
+    finished must not be one transaction, or a crash mid-way would roll back the
+    very status that records the crash.
     """
     settings = get_settings()
     engine = create_async_engine(settings.database_url, poolclass=NullPool)
@@ -119,7 +147,7 @@ def run_in_tenant_session(
         ):
             return await work(session)
 
-    return asyncio.run(_run())
+    return run_async_blocking(_run)
 
 
 def run_in_global_session(work: Callable[[AsyncSession], Awaitable[T]]) -> T:
@@ -140,4 +168,4 @@ def run_in_global_session(work: Callable[[AsyncSession], Awaitable[T]]) -> T:
         ):
             return await work(session)
 
-    return asyncio.run(_run())
+    return run_async_blocking(_run)

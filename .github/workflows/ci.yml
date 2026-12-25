@@ -47,6 +47,17 @@ jobs:
       LOG_LEVEL: INFO
       CORS_ORIGINS: ""
       PGPASSWORD: postgres_ci_password
+      # Both the API tests and the worker run on this machine, so a plain path is
+      # the shared volume's equivalent. The default (/data/uploads) does not exist
+      # on a runner.
+      UPLOAD_DIR: /tmp/rag-uploads
+      # tiktoken downloads its BPE file on first use. The Docker image bakes it in
+      # at build time; on a runner it is warmed once, up front, so no test (and no
+      # worker task) depends on network access mid-run.
+      TIKTOKEN_CACHE_DIR: /tmp/tiktoken-cache
+      # No embedding key exists in CI, and none is needed: every test either uses
+      # FakeEmbedder or is marked `live` and excluded.
+      EMBEDDER: fake
 
     steps:
       - uses: actions/checkout@v4
@@ -64,6 +75,15 @@ jobs:
       - name: Install dependencies
         working-directory: backend
         run: uv sync --all-groups
+
+      - name: Create the upload directory
+        run: mkdir -p "$UPLOAD_DIR"
+
+      - name: Warm the tiktoken cache
+        working-directory: backend
+        run: |
+          mkdir -p "$TIKTOKEN_CACHE_DIR"
+          uv run python -c "import tiktoken; tiktoken.get_encoding('cl100k_base').encode('warm')"
 
       - name: Create roles (service containers don't run docker-entrypoint-initdb.d)
         run: psql -h localhost -U postgres -d rag_platform -v ON_ERROR_STOP=1 -f /dev/stdin <<'EOSQL'
@@ -133,10 +153,16 @@ jobs:
         working-directory: backend
         run: uv run mypy app/
 
-      # test_celery_worker_integration.py needs a real worker on the real broker;
-      # it fails rather than skips when none is listening.
+      # The real-worker integration tests need a worker on the real broker; they
+      # fail rather than skip when none is listening. It runs against the TEST
+      # database and broker database, with the fake embedder - CI has no
+      # embedding key and must never need one.
       - name: Start Celery worker
         working-directory: backend
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+          REDIS_URL: redis://localhost:6379/1
+          EMBEDDER: fake
         run: |
           uv run celery -A app.workers.celery_app worker --loglevel=info --concurrency=2 \
             > /tmp/celery-worker.log 2>&1 &
@@ -148,8 +174,15 @@ jobs:
           done
           echo "worker did not come up"; cat /tmp/celery-worker.log; exit 1
 
+      # DATABASE_URL and REDIS_URL must match the worker's, or the tests would
+      # upload into a database it cannot read. `live`-marked tests are excluded by
+      # the default addopts in pyproject.toml, so no real API is ever called.
       - name: Pytest
         working-directory: backend
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+          REDIS_URL: redis://localhost:6379/1
+          EMBEDDER: fake
         run: uv run pytest -v
 
       - name: Celery worker log
