@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -16,6 +20,48 @@ from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestIDMiddleware
 
+logger = structlog.get_logger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Warms the reranker before the first request.
+
+    In a thread, because loading the ONNX model takes ~8 seconds and blocking the
+    event loop for that long would make every health check time out during a
+    rolling deploy. A failure is logged and ignored: reranking is loaded lazily on
+    first use anyway, so a warm-up problem must not stop the API from serving.
+    """
+    import asyncio
+
+    from app.core.config import get_settings
+    from app.modules.ingestion.embedding import get_embedder
+    from app.modules.retrieval.rerank import preload_reranker
+
+    try:
+        load_ms = await asyncio.to_thread(preload_reranker)
+        if load_ms:
+            logger.info("reranker_preloaded", load_ms=load_ms)
+    except Exception as exc:  # noqa: BLE001 - an optimisation, never fatal
+        logger.warning("reranker_preload_failed", error=str(exc))
+
+    # And the embedder, for the same reason. Measured on the live run: the first
+    # question of a fresh API process spent 10.4 of its 14.3 seconds inside the
+    # first embed call - almost all of it importing litellm - while every later
+    # question embedded in about 300 ms. That cost belongs at boot, not on a
+    # visitor's first question.
+    if get_settings().embedder.strip().lower() != "fake":
+        try:
+            embedder = get_embedder()
+            warm = getattr(embedder, "warm_up", None)
+            if callable(warm):
+                await asyncio.to_thread(warm)
+                logger.info("embedder_preloaded", model=embedder.model_name)
+        except Exception as exc:  # noqa: BLE001 - never fatal
+            logger.warning("embedder_preload_failed", error=str(exc))
+
+    yield
+
 
 def create_app() -> FastAPI:
     settings = get_settings()
@@ -24,7 +70,7 @@ def create_app() -> FastAPI:
     # At boot, loudly, rather than at request time, quietly.
     assert_crawler_config(settings)
 
-    app = FastAPI(title=settings.app_name)
+    app = FastAPI(title=settings.app_name, lifespan=lifespan)
 
     # Middleware runs outermost-last: RequestIDMiddleware is added last so it
     # wraps the others and every response (including a 403 from the origin check)

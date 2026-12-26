@@ -9,7 +9,7 @@
 param(
     [Parameter(Position = 0, Mandatory = $true)]
     [ValidateSet("up", "down", "logs", "migrate", "migrate-test", "test", "lint", "format",
-        "shell-db", "reset-db", "build-crawler", "test-browser",
+        "shell-db", "reset-db", "build-crawler", "test-browser", "demo-load",
         "fe-install", "fe-dev", "fe-test", "fe-build")]
     [string]$Target
 )
@@ -77,6 +77,13 @@ function Invoke-TestBrowser {
         --entrypoint "" worker-crawl pytest tests/crawler/test_browser.py -m slow -v
 }
 
+# Builds the demo DOCX/PDF and loads the demo knowledge base through the real APIs.
+function Invoke-DemoLoad {
+    docker compose up -d demo-site
+    docker compose run --rm api python scripts/build_demo_files.py
+    docker compose run --rm api python scripts/load_demo_data.py
+}
+
 function Invoke-Lint {
     docker compose run --rm api sh -c "ruff check . && ruff format --check . && mypy app/"
 }
@@ -121,6 +128,7 @@ switch ($Target) {
     "reset-db"     { Invoke-ResetDb }
     "build-crawler" { Invoke-BuildCrawler }
     "test-browser" { Invoke-TestBrowser }
+    "demo-load"    { Invoke-DemoLoad }
     "fe-install"   { Invoke-FeInstall }
     "fe-dev"       { Invoke-FeDev }
     "fe-test"      { Invoke-FeTest }

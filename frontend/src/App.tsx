@@ -2,6 +2,7 @@ import { Route, Routes } from 'react-router';
 
 import { AppShell } from '@/components/AppShell';
 import { RedirectIfAuthenticated, RequireAuth } from '@/components/RequireAuth';
+import { ChatbotPage } from '@/pages/Chatbot';
 import { ComingSoonPage } from '@/pages/ComingSoon';
 import { LoginPage } from '@/pages/Login';
 import { OverviewPage } from '@/pages/Overview';
@@ -24,7 +25,7 @@ export function App() {
         <Route element={<AppShell />}>
           <Route index element={<OverviewPage />} />
           <Route path="/sources" element={<SourcesPage />} />
-          <Route path="/chatbot" element={<ComingSoonPage title="Chatbot" />} />
+          <Route path="/chatbot" element={<ChatbotPage />} />
           <Route path="/conversations" element={<ComingSoonPage title="Conversations" />} />
           <Route path="/analytics" element={<ComingSoonPage title="Analytics" />} />
           <Route path="/settings" element={<ComingSoonPage title="Settings" />} />

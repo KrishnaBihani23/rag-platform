@@ -37,6 +37,14 @@ def warm_worker_process(**_: Any) -> None:
     count_tokens("warm up")
     logger.info("worker_tiktoken_preloaded", encoding=ENCODING_NAME)
 
+    # The ONNX cross-encoder takes ~8s to load from the baked-in cache. Paying
+    # that on a visitor's first question is the worst possible place for it.
+    from app.modules.retrieval.rerank import preload_reranker
+
+    load_ms = preload_reranker()
+    if load_ms:
+        logger.info("worker_reranker_preloaded", load_ms=load_ms)
+
     settings = get_settings()
     if settings.embedder.strip().lower() == "fake":
         # Nothing to warm: the fake embedder does no I/O. Also keeps tests and CI

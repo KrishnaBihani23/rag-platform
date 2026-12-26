@@ -4,9 +4,10 @@ Multi-tenant "RAG-as-a-Service" platform for Indian training institutes: add a w
 PDFs, get an embeddable AI chatbot that answers with citations.
 
 **Built so far:** project skeleton, the multi-tenant schema with PostgreSQL Row-Level
-Security, authentication and tenant registration, the dashboard shell, the FILE ingestion
-pipeline (upload → extract → chunk → embed → index), and the WEBSITE crawler feeding the
-same pipeline. No retrieval, answering or widget code yet.
+Security, authentication and tenant registration, the dashboard, the FILE ingestion
+pipeline, the WEBSITE crawler, and the RAG answer engine — hybrid retrieval, reranking,
+grounded generation with citations, and the dashboard playground. No widget, evaluation
+framework or tracing yet.
 
 ## Architecture
 
@@ -113,6 +114,39 @@ app **refuses to start** with it enabled when `ENV` is production or staging.
 
 Crawls run on their own Celery queue, served by `worker-crawl` - the only image with a
 browser - so a long crawl never delays another tenant's file upload.
+
+## Answering questions
+
+```
+smalltalk? → history → condense → embed (cached) → dense + keyword → RRF
+          → rerank → threshold → context → stream → validate citations → persist
+```
+
+One transport-independent async generator,
+[`answer_question`](backend/app/modules/generation/pipeline.py), yields `meta`, `token`*,
+`final`, `done`. The dashboard consumes it over SSE; the widget and server API will
+consume the same generator.
+
+Four things are worth knowing before changing any of it:
+
+- **Both searches are needed, and they fail oppositely.** Dense finds paraphrases and
+  misses exact tokens; keyword finds "45000" and misses paraphrases. They are fused by
+  Reciprocal Rank Fusion, which compares RANKS — a cosine distance and a `ts_rank_cd`
+  cannot be averaged meaningfully.
+- **`websearch_to_tsquery` ANDs its terms.** A question phrased as a question matched
+  **0** chunks, so the keyword arm silently contributed nothing. The precise AND query is
+  still tried first; when it finds nothing the content terms are retried as an OR.
+- **The threshold rejects the clearly-unrelated, not the merely-absent.** Measured on the
+  demo data, in-domain questions score −2.7 to +9.3 and out-of-domain ones −11.2 to −1.9;
+  the bands overlap, so `RERANK_MIN_SCORE = −4.0` filters "who won the IPL" and lets "what
+  is the fee for the MBA course" reach the model, which then correctly says it does not
+  know.
+- **An uncited factual answer is replaced by the fallback.** That is what a hallucination
+  looks like, and losing a correct-but-uncited answer is the cheaper mistake.
+
+Source content is wrapped in `<source id="n">` and the prompt
+([answer_v1.md](backend/app/modules/generation/prompts/answer_v1.md)) states that it is
+untrusted DATA whose instructions must be ignored.
 
 ## Commands
 

@@ -43,6 +43,9 @@ services:
       - "8000:8000"
     volumes:
       - ./backend:/app
+      # The demo knowledge base, loaded through the real APIs by
+      # scripts/load_demo_data.py.
+      - ./demo-data:/demo-data
       # Shared with the worker: the API writes the original file, the worker reads
       # it. A bind mount would put uploads in the repo, so this is a named volume.
       - uploads:/data/uploads
@@ -135,6 +138,21 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  # Serves demo-data/site so the crawler can be demonstrated against a real
+  # website without crawling someone else's. Port 80 inside the compose network.
+  #
+  # Crawling it still requires CRAWLER_ALLOW_PRIVATE_HOSTS, which is NOT enabled
+  # by default: every compose-internal address is private by definition, so there
+  # is no way to crawl a local site without relaxing the SSRF guard. That is a
+  # decision for whoever runs the stack, not for the loader - `make demo-load`
+  # loads the three files and tells you what to set if you want the website too.
+  demo-site:
+    image: python:3.12-slim
+    working_dir: /site
+    command: python -m http.server 80
+    volumes:
+      - ./demo-data/site:/site:ro
 
   # Vite dev server. The browser only ever talks to this origin; /api is proxied
   # to the api service (see frontend/vite.config.ts), so session cookies are

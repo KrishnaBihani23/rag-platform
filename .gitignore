@@ -38,3 +38,5 @@ Thumbs.db
 *.log
 
 ## Alembic (do NOT ignore versions/ - migrations are tracked)
+demo-data/prospectus.docx
+demo-data/fee-structure.pdf

@@ -62,6 +62,55 @@ class Settings(BaseSettings):
     # provider rate-limits: an unbounded fan-out earns a wall of 429s.
     embedding_concurrency: int = Field(default=4, ge=1, le=32, alias="EMBEDDING_CONCURRENCY")
 
+    # --- chat model ----------------------------------------------------------
+    # litellm's "<provider>/<model>" form.
+    llm_model: str = Field(default="openai/gpt-4o-mini", alias="LLM_MODEL")
+    # Both fall back to the EMBEDDING_* values when unset: the same provider
+    # serves both in this deployment, and two copies of one key is one more place
+    # to get it wrong.
+    llm_api_key: str = Field(default="", alias="LLM_API_KEY")
+    llm_api_base: str = Field(default="", alias="LLM_API_BASE")
+    # Low, not zero: an institute chatbot should be consistent, but 0 makes some
+    # models repeat themselves verbatim across turns.
+    llm_temperature: float = Field(default=0.1, alias="LLM_TEMPERATURE")
+    llm_max_tokens: int = Field(default=500, alias="LLM_MAX_TOKENS")
+    llm_timeout_s: float = Field(default=60.0, alias="LLM_TIMEOUT_S")
+    # Rupees per million tokens. 0 means "unknown", and cost_inr is then 0 rather
+    # than a guess - a wrong number in a billing column is worse than no number.
+    llm_price_input_inr_per_1m: float = Field(default=0.0, alias="LLM_PRICE_INPUT_INR_PER_1M")
+    llm_price_output_inr_per_1m: float = Field(default=0.0, alias="LLM_PRICE_OUTPUT_INR_PER_1M")
+
+    @property
+    def effective_llm_api_key(self) -> str:
+        return self.llm_api_key or self.embedding_api_key
+
+    @property
+    def effective_llm_api_base(self) -> str:
+        return self.llm_api_base or self.embedding_api_base
+
+    # --- retrieval and generation ---------------------------------------------
+    retrieval_dense_k: int = Field(default=30, alias="RETRIEVAL_DENSE_K")
+    retrieval_keyword_k: int = Field(default=30, alias="RETRIEVAL_KEYWORD_K")
+    # Reciprocal Rank Fusion's damping constant. 60 is the value from the original
+    # paper and is not worth tuning before there is an eval set to tune against.
+    rrf_k: int = Field(default=60, alias="RRF_K")
+    reranker: str = Field(default="cross-encoder", alias="RERANKER")
+    reranker_model: str = Field(default="Xenova/ms-marco-MiniLM-L-6-v2", alias="RERANKER_MODEL")
+    # Below this rerank score nothing is considered relevant enough to answer
+    # from, and the LLM is never called. See the calibration note in
+    # app/modules/retrieval/rerank.py.
+    rerank_min_score: float = Field(default=-4.0, alias="RERANK_MIN_SCORE")
+    rag_context_k: int = Field(default=5, alias="RAG_CONTEXT_K")
+    rag_max_context_tokens: int = Field(default=3000, alias="RAG_MAX_CONTEXT_TOKENS")
+    # How many previous user/assistant turns are loaded as memory.
+    rag_history_turns: int = Field(default=3, alias="RAG_HISTORY_TURNS")
+    # Query embeddings are cached for a month: the text is a question, and the
+    # model does not change under us without a config change.
+    query_embedding_cache_ttl_s: int = Field(
+        default=30 * 24 * 3600, alias="QUERY_EMBEDDING_CACHE_TTL_S"
+    )
+    llm_provider: str = Field(default="litellm", alias="LLM_PROVIDER")
+
     # --- crawler -------------------------------------------------------------
     # An honest User-Agent. A crawler that hides what it is cannot be blocked by a
     # site that does not want it, which is not a position we want to be in.

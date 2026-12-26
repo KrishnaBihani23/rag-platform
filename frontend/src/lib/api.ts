@@ -308,6 +308,115 @@ export interface UploadAccepted {
   status: string;
 }
 
+// --- playground -------------------------------------------------------------
+
+export type AnswerStatus = 'answered' | 'no_info' | 'smalltalk' | 'error' | 'blocked';
+
+export interface Citation {
+  n: number;
+  document_id: string | null;
+  title: string | null;
+  url: string | null;
+  filename: string | null;
+  page_start: number | null;
+  heading_path: string | null;
+  snippet: string;
+}
+
+/** One retrieved chunk behind an answer, as the debug panel shows it. */
+export interface AnswerSource {
+  chunk_id: string;
+  document_id: string | null;
+  title: string | null;
+  url: string | null;
+  rank: number;
+  dense_score: number | null;
+  keyword_score: number | null;
+  rerank_score: number | null;
+  in_context: boolean;
+  cited: boolean;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  condensed_query: string | null;
+  answer_status: AnswerStatus | null;
+  status_reason: string | null;
+  model: string | null;
+  prompt_version: string | null;
+  tokens_in: number | null;
+  tokens_out: number | null;
+  cost_inr: number | null;
+  ttft_ms: number | null;
+  total_ms: number | null;
+  embed_ms: number | null;
+  retrieval_ms: number | null;
+  rerank_ms: number | null;
+  llm_ms: number | null;
+  embed_cache_hit: boolean | null;
+  created_at: string;
+  citations: Citation[];
+  sources: AnswerSource[];
+}
+
+export interface ConversationSummary {
+  id: string;
+  bot_id: string;
+  channel: string;
+  started_at: string;
+  last_message_at: string;
+  message_count: number;
+  preview: string | null;
+}
+
+export interface ConversationDetail {
+  id: string;
+  bot_id: string;
+  channel: string;
+  started_at: string;
+  last_message_at: string;
+  messages: ChatMessageRecord[];
+}
+
+export interface ScoredChunk {
+  chunk_id: string;
+  document_id: string;
+  title: string | null;
+  url: string | null;
+  filename: string | null;
+  heading_path: string | null;
+  page_start: number | null;
+  token_count: number | null;
+  preview: string;
+  dense_rank: number | null;
+  keyword_rank: number | null;
+  dense_score: number | null;
+  keyword_score: number | null;
+  rrf_score: number | null;
+  rerank_score: number | null;
+}
+
+export interface SearchDebugResult {
+  query: string;
+  dense: ScoredChunk[];
+  keyword: ScoredChunk[];
+  fused: ScoredChunk[];
+  reranked: ScoredChunk[];
+  embed_ms: number;
+  dense_ms: number;
+  keyword_ms: number;
+  fuse_ms: number;
+  rerank_ms: number;
+  total_ms: number;
+  embed_cache_hit: boolean;
+  reranker_model: string;
+  rerank_min_score: number;
+  best_rerank_score: number | null;
+  would_answer: boolean;
+}
+
 export const api = {
   me: () => apiRequest<Me>('/auth/me'),
   login: (email: string, password: string) =>
@@ -379,4 +488,15 @@ export const api = {
     apiRequest<JobSummary>(`/jobs/${jobId}/cancel`, { method: 'POST' }),
   deleteSource: (sourceId: string) =>
     apiRequest<void>(`/sources/${sourceId}`, { method: 'DELETE' }),
+
+  // --- playground ---
+  conversations: (botId: string) =>
+    apiRequest<ConversationSummary[]>(`/bots/${botId}/conversations?channel=playground`),
+  conversation: (conversationId: string) =>
+    apiRequest<ConversationDetail>(`/conversations/${conversationId}`),
+  searchDebug: (kbId: string, query: string) =>
+    apiRequest<SearchDebugResult>(`/knowledge-bases/${kbId}/search-debug`, {
+      method: 'POST',
+      body: { query },
+    }),
 };

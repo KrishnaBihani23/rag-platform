@@ -60,6 +60,13 @@ jobs:
       # at build time; on a runner it is warmed once, up front, so no test (and no
       # worker task) depends on network access mid-run.
       TIKTOKEN_CACHE_DIR: /tmp/tiktoken-cache
+      # The ONNX cross-encoder, cached up front for the same reason: a test must
+      # not depend on huggingface.co being reachable mid-run.
+      FASTEMBED_CACHE_PATH: /tmp/fastembed-cache
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      # The RAG suite injects FakeLLM explicitly; this makes an accidental real
+      # call fail loudly instead of needing a key CI does not have.
+      LLM_PROVIDER: fake
       # No embedding key exists in CI, and none is needed: every test either uses
       # FakeEmbedder or is marked `live` and excluded.
       EMBEDDER: fake
@@ -99,6 +106,14 @@ jobs:
         run: |
           mkdir -p "$TIKTOKEN_CACHE_DIR"
           uv run python -c "import tiktoken; tiktoken.get_encoding('cl100k_base').encode('warm')"
+
+      # Downloads the reranker once so the slow reranker test runs rather than
+      # skipping, and so no later step reaches the network.
+      - name: Warm the reranker cache
+        working-directory: backend
+        run: |
+          mkdir -p "$FASTEMBED_CACHE_PATH"
+          uv run python -c "from fastembed.rerank.cross_encoder import TextCrossEncoder; TextCrossEncoder(model_name='Xenova/ms-marco-MiniLM-L-6-v2').rerank('warm', ['warm the cache'])"
 
       - name: Create roles (service containers don't run docker-entrypoint-initdb.d)
         run: |
@@ -228,6 +243,13 @@ jobs:
       REDIS_URL: redis://localhost:6379/0
       UPLOAD_DIR: /tmp/rag-uploads
       TIKTOKEN_CACHE_DIR: /tmp/tiktoken-cache
+      # The ONNX cross-encoder, cached up front for the same reason: a test must
+      # not depend on huggingface.co being reachable mid-run.
+      FASTEMBED_CACHE_PATH: /tmp/fastembed-cache
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      # The RAG suite injects FakeLLM explicitly; this makes an accidental real
+      # call fail loudly instead of needing a key CI does not have.
+      LLM_PROVIDER: fake
       EMBEDDER: fake
       CRAWLER_ALLOW_PRIVATE_HOSTS: "true"
       CRAWLER_ALLOWED_PORTS: "80,443,1024-65535"

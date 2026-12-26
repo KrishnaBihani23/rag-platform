@@ -1,0 +1,498 @@
+"""Hybrid retrieval: dense + keyword, fused with Reciprocal Rank Fusion.
+
+Neither half is sufficient on its own, and the failure modes are opposite.
+
+Dense retrieval finds paraphrases - "how long is the data science course?"
+matches "duration: eight months" with no shared words - but it is bad at exact
+tokens. Ask for "45000" and a 1536-dimension embedding of a bare number is close
+to nothing in particular, so the chunk containing the fee may not surface at all.
+
+Keyword search is the mirror image: `websearch_to_tsquery` finds "45000"
+immediately and is useless for the paraphrase.
+
+RRF fuses them without needing the two score scales to be comparable, which is
+the whole point: a cosine distance and a ts_rank_cd cannot be added or averaged
+meaningfully, but their RANKS can. Each document scores sum(1 / (k + rank)) over
+the lists it appears in, with k = 60 from the original paper.
+
+DEFENCE IN DEPTH: every query filters on tenant_id, kb_id and index_version in
+the SQL itself, even though RLS already guarantees the tenant. If a future caller
+ever reaches this with the wrong context set - or with none - the query returns
+nothing rather than another tenant's chunks.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import UUID
+
+import structlog
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.modules.retrieval.search import apply_iterative_scan
+
+logger = structlog.get_logger(__name__)
+
+# Chunks flagged as containing a prompt-injection attempt are never retrieved.
+# The flag is set on day 19; filtering for it now means that work needs no change
+# here, and an empty flag set costs nothing.
+INJECTION_FLAG = "injection_suspect"
+
+
+@dataclass
+class Candidate:
+    """One retrieved chunk, carrying where it came from in both rankings."""
+
+    chunk_id: UUID
+    document_id: UUID
+    text: str
+    heading_path: str | None
+    token_count: int | None
+    metadata: dict[str, Any]
+    title: str | None
+    url: str | None
+    filename: str | None
+    # Rank in each list, 1-based; None when that search did not return it.
+    dense_rank: int | None = None
+    keyword_rank: int | None = None
+    # The raw scores, kept for the debug endpoint and for message_sources.
+    dense_score: float | None = None
+    keyword_score: float | None = None
+    rrf_score: float = 0.0
+    rerank_score: float | None = None
+
+    @property
+    def page_start(self) -> int | None:
+        value = self.metadata.get("page_start")
+        return int(value) if isinstance(value, int) else None
+
+    @property
+    def page_end(self) -> int | None:
+        value = self.metadata.get("page_end")
+        return int(value) if isinstance(value, int) else None
+
+
+@dataclass
+class RetrievalResult:
+    dense: list[Candidate] = field(default_factory=list)
+    keyword: list[Candidate] = field(default_factory=list)
+    fused: list[Candidate] = field(default_factory=list)
+    dense_ms: int = 0
+    keyword_ms: int = 0
+    fuse_ms: int = 0
+
+    @property
+    def retrieval_ms(self) -> int:
+        return self.dense_ms + self.keyword_ms + self.fuse_ms
+
+
+# Both queries select the same columns so one row-mapper serves both.
+_SELECT_COLUMNS = """
+    c.id AS chunk_id,
+    c.document_id,
+    c.text,
+    c.heading_path,
+    c.token_count,
+    c.metadata AS chunk_metadata,
+    d.title,
+    d.canonical_url,
+    d.url,
+    d.filename
+"""
+
+_DENSE_SQL = text(
+    f"""
+    SELECT
+        {_SELECT_COLUMNS},
+        c.embedding <=> CAST(:query_vector AS vector) AS distance
+    FROM chunks c
+    JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id
+    WHERE c.tenant_id = :tenant_id
+      AND c.kb_id = :kb_id
+      AND c.index_version = :index_version
+      AND c.embedding IS NOT NULL
+      AND d.deleted_at IS NULL
+      AND NOT (c.flags @> ARRAY[:injection_flag]::text[])
+    ORDER BY c.embedding <=> CAST(:query_vector AS vector)
+    LIMIT :limit
+    """
+)
+
+# Two keyword queries, and the second one matters more than it looks.
+#
+# websearch_to_tsquery ANDs unquoted words, so "What is the fee for Full Stack
+# Java?" becomes 'what' & 'is' & 'the' & 'fee' & 'for' & 'full' & 'stack' & 'java'
+# - and with the `simple` configuration, which does not drop stopwords, no chunk
+# contains all of those. Measured on the demo knowledge base: that question
+# matched 0 chunks while the bare token "45000" matched 3. For every
+# natural-language question the keyword arm therefore contributed nothing, and
+# "hybrid" retrieval was quietly dense-only.
+#
+# The AND form stays the primary query: it is precise, and quoted phrases and
+# -exclusions are the reason to use websearch_to_tsquery at all. When it matches
+# nothing, the query is retried as an OR of its CONTENT terms - stopwords removed
+# first, because an OR including 'the' and 'is' matches nearly every chunk and
+# ts_rank_cd then ranks a page about "Admission process" above the fee table
+# (measured, before this filter existed).
+_KEYWORD_SQL_TEMPLATE = """
+    SELECT
+        {columns},
+        ts_rank_cd(c.tsv, websearch_to_tsquery('simple', :query)) AS rank
+    FROM chunks c
+    JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id
+    WHERE c.tenant_id = :tenant_id
+      AND c.kb_id = :kb_id
+      AND c.index_version = :index_version
+      AND d.deleted_at IS NULL
+      AND NOT (c.flags @> ARRAY[:injection_flag]::text[])
+      AND c.tsv @@ websearch_to_tsquery('simple', :query)
+    ORDER BY ts_rank_cd(c.tsv, websearch_to_tsquery('simple', :query)) DESC
+    LIMIT :limit
+"""
+
+_KEYWORD_SQL = text(_KEYWORD_SQL_TEMPLATE.format(columns=_SELECT_COLUMNS))
+
+# Small and explicit, covering the question words this product actually receives
+# in English, Hindi and Hinglish. The `simple` text-search configuration has no
+# stopword list of its own, which is why this exists here.
+_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "what",
+        "which",
+        "who",
+        "whom",
+        "whose",
+        "when",
+        "where",
+        "why",
+        "how",
+        "do",
+        "does",
+        "did",
+        "can",
+        "could",
+        "will",
+        "would",
+        "shall",
+        "should",
+        "may",
+        "might",
+        "must",
+        "have",
+        "has",
+        "had",
+        "i",
+        "you",
+        "we",
+        "they",
+        "it",
+        "this",
+        "that",
+        "these",
+        "those",
+        "there",
+        "here",
+        "of",
+        "for",
+        "to",
+        "in",
+        "on",
+        "at",
+        "by",
+        "with",
+        "from",
+        "about",
+        "and",
+        "or",
+        "but",
+        "if",
+        "then",
+        "than",
+        "so",
+        "as",
+        "any",
+        "some",
+        "me",
+        "my",
+        "your",
+        "our",
+        "their",
+        "please",
+        "tell",
+        "give",
+        "want",
+        "need",
+        "know",
+        "much",
+        "many",
+        "get",
+        # Hindi / Hinglish question words, transliterated as users type them.
+        "kya",
+        "kyaa",
+        "hai",
+        "hain",
+        "ho",
+        "hota",
+        "hoti",
+        "ka",
+        "ki",
+        "ke",
+        "mein",
+        "se",
+        "ko",
+        "kitne",
+        "kitna",
+        "kitni",
+        "kaise",
+        "kahan",
+        "kab",
+        "kaun",
+        "aur",
+        "bhi",
+        "par",
+        "liye",
+        "sakta",
+        "sakte",
+        "sakti",
+        "batao",
+        "bataye",
+        "chahiye",
+    }
+)
+
+_WORD_RE = re.compile(r"[\w']+", re.UNICODE)
+
+
+def content_terms(query: str) -> list[str]:
+    """The words worth searching for: stopwords out, numbers always in.
+
+    Numbers are kept whatever their length because "45000" is precisely the kind
+    of token the keyword arm exists to find.
+    """
+    terms = []
+    for raw in _WORD_RE.findall(query.lower()):
+        if raw.isdigit() or raw not in _STOPWORDS and len(raw) > 2:
+            terms.append(raw)
+    # Deduplicated with order preserved, so the query is deterministic.
+    seen: set[str] = set()
+    unique: list[str] = []
+    for term in terms:
+        if term not in seen:
+            seen.add(term)
+            unique.append(term)
+    return unique
+
+
+def any_term_query(query: str) -> str | None:
+    """The OR form of `query`, or None when nothing meaningful is left.
+
+    Built as a query STRING rather than by rewriting the parsed tsquery, because
+    websearch_to_tsquery understands the word OR natively and that keeps one SQL
+    statement for both passes.
+    """
+    terms = content_terms(query)
+    if len(terms) < 2:
+        return None
+    return " OR ".join(terms)
+
+
+def _candidate_from_row(row: Any) -> Candidate:
+    mapping = row._mapping
+    metadata = dict(mapping["chunk_metadata"] or {})
+    return Candidate(
+        chunk_id=mapping["chunk_id"],
+        document_id=mapping["document_id"],
+        text=mapping["text"],
+        heading_path=mapping["heading_path"],
+        token_count=mapping["token_count"],
+        metadata=metadata,
+        title=mapping["title"],
+        url=mapping["canonical_url"] or mapping["url"],
+        filename=mapping["filename"],
+    )
+
+
+async def dense_search(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    kb_id: UUID,
+    index_version: int,
+    query_vector: list[float],
+    limit: int,
+) -> list[Candidate]:
+    """Cosine nearest neighbours over chunks.embedding."""
+    await apply_iterative_scan(session)
+    rows = (
+        await session.execute(
+            _DENSE_SQL,
+            {
+                "tenant_id": str(tenant_id),
+                "kb_id": str(kb_id),
+                "index_version": index_version,
+                "query_vector": str(query_vector),
+                "injection_flag": INJECTION_FLAG,
+                "limit": limit,
+            },
+        )
+    ).all()
+
+    candidates = []
+    for position, row in enumerate(rows, start=1):
+        candidate = _candidate_from_row(row)
+        candidate.dense_rank = position
+        # Stored as a similarity, not a distance: every other score here is
+        # "bigger is better", and one inverted scale is a bug waiting to happen.
+        candidate.dense_score = 1.0 - float(row._mapping["distance"])
+        candidates.append(candidate)
+    return candidates
+
+
+async def keyword_search(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    kb_id: UUID,
+    index_version: int,
+    query: str,
+    limit: int,
+) -> list[Candidate]:
+    """Full-text search over the generated tsvector column.
+
+    Tries the precise AND query first and falls back to OR when it finds nothing;
+    see the note above _KEYWORD_SQL_TEMPLATE for why that fallback is not
+    optional.
+    """
+    params = {
+        "tenant_id": str(tenant_id),
+        "kb_id": str(kb_id),
+        "index_version": index_version,
+        "query": query,
+        "injection_flag": INJECTION_FLAG,
+        "limit": limit,
+    }
+
+    rows = (await session.execute(_KEYWORD_SQL, params)).all()
+    if not rows:
+        fallback = any_term_query(query)
+        if fallback:
+            rows = (await session.execute(_KEYWORD_SQL, {**params, "query": fallback})).all()
+
+    candidates = []
+    for position, row in enumerate(rows, start=1):
+        candidate = _candidate_from_row(row)
+        candidate.keyword_rank = position
+        candidate.keyword_score = float(row._mapping["rank"])
+        candidates.append(candidate)
+    return candidates
+
+
+def reciprocal_rank_fusion(
+    dense: list[Candidate], keyword: list[Candidate], k: int
+) -> list[Candidate]:
+    """Fuses two ranked lists into one, by rank rather than by score.
+
+    score(d) = sum over lists containing d of 1 / (k + rank(d))
+
+    Merged on chunk_id, so a chunk found by both searches keeps both ranks and
+    both raw scores - which is what makes the debug endpoint useful and what gets
+    written to message_sources.
+    """
+    merged: dict[UUID, Candidate] = {}
+
+    for candidate in dense:
+        merged[candidate.chunk_id] = candidate
+
+    for candidate in keyword:
+        existing = merged.get(candidate.chunk_id)
+        if existing is None:
+            merged[candidate.chunk_id] = candidate
+            continue
+        existing.keyword_rank = candidate.keyword_rank
+        existing.keyword_score = candidate.keyword_score
+
+    for candidate in merged.values():
+        score = 0.0
+        if candidate.dense_rank is not None:
+            score += 1.0 / (k + candidate.dense_rank)
+        if candidate.keyword_rank is not None:
+            score += 1.0 / (k + candidate.keyword_rank)
+        candidate.rrf_score = score
+
+    # Ties broken by chunk_id so the order is deterministic across runs: two
+    # chunks found at the same rank by one list only would otherwise swap
+    # positions between calls and make the debug view confusing.
+    return sorted(merged.values(), key=lambda c: (-c.rrf_score, str(c.chunk_id)))
+
+
+async def hybrid_search(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    kb_id: UUID,
+    index_version: int,
+    query: str,
+    query_vector: list[float],
+) -> RetrievalResult:
+    """Runs both searches and fuses them."""
+    settings = get_settings()
+    result = RetrievalResult()
+
+    started = time.monotonic()
+    result.dense = await dense_search(
+        session,
+        tenant_id=tenant_id,
+        kb_id=kb_id,
+        index_version=index_version,
+        query_vector=query_vector,
+        limit=settings.retrieval_dense_k,
+    )
+    result.dense_ms = int((time.monotonic() - started) * 1000)
+
+    started = time.monotonic()
+    result.keyword = await keyword_search(
+        session,
+        tenant_id=tenant_id,
+        kb_id=kb_id,
+        index_version=index_version,
+        query=query,
+        limit=settings.retrieval_keyword_k,
+    )
+    result.keyword_ms = int((time.monotonic() - started) * 1000)
+
+    started = time.monotonic()
+    # Fused over COPIES, so the per-list results keep their own identity for the
+    # debug endpoint - reciprocal_rank_fusion mutates what it merges.
+    import copy
+
+    result.fused = reciprocal_rank_fusion(
+        copy.deepcopy(result.dense), copy.deepcopy(result.keyword), settings.rrf_k
+    )
+    result.fuse_ms = int((time.monotonic() - started) * 1000)
+
+    logger.info(
+        "retrieval_done",
+        tenant_id=str(tenant_id),
+        kb_id=str(kb_id),
+        dense=len(result.dense),
+        keyword=len(result.keyword),
+        fused=len(result.fused),
+        dense_ms=result.dense_ms,
+        keyword_ms=result.keyword_ms,
+    )
+    return result

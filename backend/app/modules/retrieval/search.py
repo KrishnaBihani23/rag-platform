@@ -55,6 +55,23 @@ async def _supports_iterative_scan(session: AsyncSession) -> bool:
     return _iterative_scan_supported
 
 
+async def apply_iterative_scan(session: AsyncSession) -> bool:
+    """Enables pgvector's iterative scan for the CURRENT STATEMENT only.
+
+    SET LOCAL, never session-level: a session-level SET would leak onto whatever
+    transaction runs next on a pooled connection.
+
+    Without it, a small tenant's rows can be skipped entirely when the HNSW graph
+    is dominated by a much larger tenant sharing the index - the search returns
+    fewer than k results even though k rows exist for this tenant, which looks
+    exactly like "we have no information about that".
+    """
+    if not await _supports_iterative_scan(session):
+        return False
+    await session.execute(text("SET LOCAL hnsw.iterative_scan = 'relaxed_order'"))
+    return True
+
+
 async def search_chunks_by_embedding(
     session: AsyncSession, kb_id: UUID, embedding: list[float], k: int = 10
 ) -> list[Chunk]:
@@ -66,8 +83,7 @@ async def search_chunks_by_embedding(
     much larger tenant sharing the same index, returning fewer than k results
     even though k rows exist for this tenant.
     """
-    if await _supports_iterative_scan(session):
-        await session.execute(text("SET LOCAL hnsw.iterative_scan = 'relaxed_order'"))
+    await apply_iterative_scan(session)
 
     result = await session.execute(
         select(Chunk)

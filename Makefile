@@ -1,5 +1,5 @@
 .PHONY: up down logs migrate migrate-test test test-browser lint format shell-db reset-db \
-	build-crawler fe-install fe-dev fe-test fe-build
+	build-crawler demo-load fe-install fe-dev fe-test fe-build
 
 -include .env
 export
@@ -45,6 +45,12 @@ test-browser: build-crawler
 		-e REDIS_URL=redis://redis:6379/1 \
 		-e TEST_DATABASE_URL -e TEST_MIGRATION_DATABASE_URL \
 		--entrypoint "" worker-crawl pytest tests/crawler/test_browser.py -m slow -v
+
+## Builds the demo DOCX/PDF and loads the demo knowledge base through the real APIs.
+demo-load:
+	docker compose up -d demo-site
+	docker compose run --rm api python scripts/build_demo_files.py
+	docker compose run --rm api python scripts/load_demo_data.py
 
 lint:
 	docker compose run --rm api sh -c "ruff check . && ruff format --check . && mypy app/"

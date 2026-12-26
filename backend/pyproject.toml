@@ -65,6 +65,11 @@ dependencies = [
     # Headless Chromium for JS-only pages. The browser binary is installed only in
     # the crawler worker image, not in the API image.
     "playwright==1.49.1",
+    # --- retrieval and generation ---
+    # ONNX cross-encoder reranking. fastembed rather than sentence-transformers
+    # deliberately: PyTorch is ~800 MB of wheel for one 22 MB model we only ever
+    # run forwards on CPU.
+    "fastembed==0.5.1",
 ]
 
 [dependency-groups]

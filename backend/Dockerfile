@@ -32,6 +32,18 @@ ENV TIKTOKEN_CACHE_DIR=/opt/tiktoken-cache
 RUN mkdir -p "${TIKTOKEN_CACHE_DIR}" \
     && python -c "import tiktoken; tiktoken.get_encoding('cl100k_base').encode('warm the cache')"
 
+# The ONNX cross-encoder used for reranking, baked in at build time.
+#
+# Same reasoning as the tiktoken cache above: a chat request must not depend on
+# huggingface.co being reachable, and CI must not download 90 MB per job. The
+# model is ~22 MB; fastembed caches it under this directory and finds it there at
+# runtime because FASTEMBED_CACHE_PATH points at it.
+ENV FASTEMBED_CACHE_PATH=/opt/fastembed-cache
+ENV HF_HUB_DISABLE_TELEMETRY=1
+RUN mkdir -p "${FASTEMBED_CACHE_PATH}" \
+    && python -c "from fastembed.rerank.cross_encoder import TextCrossEncoder; \
+TextCrossEncoder(model_name='Xenova/ms-marco-MiniLM-L-6-v2').rerank('warm', ['warm the cache'])"
+
 COPY . .
 
 # Uploaded originals live here, on the `uploads` named volume shared with the
