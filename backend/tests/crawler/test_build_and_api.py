@@ -19,7 +19,7 @@ from app.core.tenancy import tenant_session
 from app.modules.ingestion.models import Chunk, CrawlPage, Document, IngestionJob, Source
 from tests.crawler.site import FOOTER, LocalSite
 
-pytestmark = pytest.mark.usefixtures("eager_celery")
+pytestmark = [pytest.mark.db, pytest.mark.usefixtures("eager_celery")]
 
 
 async def _add_website(

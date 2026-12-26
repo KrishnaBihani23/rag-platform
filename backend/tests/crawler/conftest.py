@@ -84,23 +84,56 @@ def site() -> Generator[LocalSite, None, None]:
         server.stop()
 
 
+# --- database fixtures, opt-in via @pytest.mark.db --------------------------
+#
+# Most of this suite touches no database at all: the SSRF rules, URL
+# normalisation, robots parsing, sitemap parsing and the browser screening are
+# all pure logic or plain HTTP. Building an engine, a Redis client and running a
+# TRUNCATE for each of those ~110 tests was pure cost - and it also meant the
+# Playwright CI job, which needs no database, could not run without one.
+#
+# So the database fixtures are requested by marker. A module that forgets the
+# marker does not silently fall through to the dev database: without the repoint
+# it uses DATABASE_URL, which in the browser job is deliberately unreachable and
+# in local runs is already the test database.
+
+
+def _wants_database(request: pytest.FixtureRequest) -> bool:
+    return request.node.get_closest_marker("db") is not None
+
+
 @pytest.fixture
-async def crawler_engine() -> AsyncGenerator[AsyncEngine, None]:
+async def crawler_engine(
+    request: pytest.FixtureRequest,
+) -> AsyncGenerator[AsyncEngine | None, None]:
+    """The test-database engine, or None for a test that does not want one.
+
+    Returning None rather than being requested conditionally: an async fixture
+    cannot be pulled in on demand with getfixturevalue (pytest-asyncio has to
+    resolve it), so the decision is made inside.
+    """
+    if not _wants_database(request):
+        yield None
+        return
     engine = create_async_engine(os.environ["TEST_DATABASE_URL"], pool_pre_ping=True)
     yield engine
     await engine.dispose()
 
 
 @pytest.fixture(autouse=True)
-def _use_test_database(monkeypatch: pytest.MonkeyPatch, crawler_engine: AsyncEngine) -> None:
+def _use_test_database(monkeypatch: pytest.MonkeyPatch, crawler_engine: AsyncEngine | None) -> None:
+    if crawler_engine is None:
+        return
     factory = async_sessionmaker(bind=crawler_engine, expire_on_commit=False, class_=AsyncSession)
     monkeypatch.setattr(tenancy_module, "async_session_factory", factory)
     monkeypatch.setattr(db_module, "async_session_factory", factory)
 
 
 @pytest.fixture(autouse=True)
-async def _clean_tables() -> AsyncGenerator[None, None]:
+async def _clean_tables(request: pytest.FixtureRequest) -> AsyncGenerator[None, None]:
     yield
+    if not _wants_database(request):
+        return
     engine = create_async_engine(os.environ["TEST_MIGRATION_DATABASE_URL"])
     try:
         async with engine.begin() as conn:
@@ -110,7 +143,12 @@ async def _clean_tables() -> AsyncGenerator[None, None]:
 
 
 @pytest.fixture(autouse=True)
-async def _isolated_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[None, None]:
+async def _isolated_redis(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> AsyncGenerator[None, None]:
+    if not _wants_database(request):
+        yield
+        return
     client = Redis.from_url(get_settings().redis_url, decode_responses=True)
     monkeypatch.setattr(redis_module, "redis_client", client)
     try:

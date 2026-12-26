@@ -27,7 +27,7 @@ from app.modules.ingestion.models import Chunk
 from app.workers.celery_app import celery_app
 from tests.crawler.site import LocalSite
 
-pytestmark = pytest.mark.slow
+pytestmark = [pytest.mark.slow, pytest.mark.db]
 
 PING_TIMEOUT_SECONDS = 10
 

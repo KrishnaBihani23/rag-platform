@@ -109,5 +109,6 @@ testpaths = ["tests"]
 markers = [
     "slow: takes seconds, not milliseconds (large data volumes)",
     "live: calls a real external API; needs EMBEDDING_API_KEY, excluded by default",
+    "db: needs Postgres and Redis; opts the test into the database fixtures",
 ]
 addopts = "-m 'not live'"
