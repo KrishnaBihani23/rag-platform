@@ -9,7 +9,8 @@
 param(
     [Parameter(Position = 0, Mandatory = $true)]
     [ValidateSet("up", "down", "logs", "migrate", "migrate-test", "test", "lint", "format",
-        "shell-db", "reset-db", "fe-install", "fe-dev", "fe-test", "fe-build")]
+        "shell-db", "reset-db", "build-crawler", "test-browser",
+        "fe-install", "fe-dev", "fe-test", "fe-build")]
     [string]$Target
 )
 
@@ -60,6 +61,22 @@ function Invoke-Test {
         api pytest -v
 }
 
+# The crawler worker is built FROM the api image, so that must exist first.
+function Invoke-BuildCrawler {
+    docker compose build api
+    docker compose build worker-crawl
+}
+
+# Playwright tests need the browser, which only the crawler image has.
+function Invoke-TestBrowser {
+    Invoke-BuildCrawler
+    docker compose run --rm --no-deps `
+        -e DATABASE_URL=$Env:TEST_DATABASE_URL `
+        -e REDIS_URL=redis://redis:6379/1 `
+        -e TEST_DATABASE_URL -e TEST_MIGRATION_DATABASE_URL `
+        --entrypoint "" worker-crawl pytest tests/crawler/test_browser.py -m slow -v
+}
+
 function Invoke-Lint {
     docker compose run --rm api sh -c "ruff check . && ruff format --check . && mypy app/"
 }
@@ -102,6 +119,8 @@ switch ($Target) {
     "format"       { Invoke-Format }
     "shell-db"     { Invoke-ShellDb }
     "reset-db"     { Invoke-ResetDb }
+    "build-crawler" { Invoke-BuildCrawler }
+    "test-browser" { Invoke-TestBrowser }
     "fe-install"   { Invoke-FeInstall }
     "fe-dev"       { Invoke-FeDev }
     "fe-test"      { Invoke-FeTest }

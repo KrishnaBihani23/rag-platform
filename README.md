@@ -4,9 +4,9 @@ Multi-tenant "RAG-as-a-Service" platform for Indian training institutes: add a w
 PDFs, get an embeddable AI chatbot that answers with citations.
 
 **Built so far:** project skeleton, the multi-tenant schema with PostgreSQL Row-Level
-Security, authentication and tenant registration, the dashboard shell, and the FILE
-ingestion pipeline (upload → extract → chunk → embed → index) with its Sources page. No
-website crawling, retrieval or widget code yet.
+Security, authentication and tenant registration, the dashboard shell, the FILE ingestion
+pipeline (upload → extract → chunk → embed → index), and the WEBSITE crawler feeding the
+same pipeline. No retrieval, answering or widget code yet.
 
 ## Architecture
 
@@ -89,6 +89,30 @@ Three things are worth knowing before changing any of it:
 Embeddings go through any OpenAI-compatible provider (`EMBEDDING_MODEL`,
 `EMBEDDING_API_BASE`). Set `EMBEDDER=fake` for a deterministic offline embedder — that is
 what the tests and CI use, so neither ever needs a key.
+
+## Website crawling
+
+Add a website and its pages become retrievable chunks through the same
+Block → chunk → embed → index pipeline that files use. Two phases: fetch every page,
+then - once the whole site is known - remove site-wide boilerplate, collapse duplicates
+and index what is left.
+
+**All network access goes through one module.**
+[safe_fetch.py](backend/app/modules/ingestion/crawler/safe_fetch.py) is the only place
+the crawler may touch the network, because a URL typed by a customer is a server-side
+request forgery waiting to happen. It resolves DNS itself and rejects every private,
+loopback, link-local, reserved and carrier-grade-NAT address (v4 and v6, including
+IPv4-mapped and numeric forms like `http://2130706433`), then PINS the connection to the
+address it validated so a second DNS answer cannot redirect it. Redirects are followed by
+hand, re-validating each hop. Chromium gets the same treatment through a route handler,
+because it has its own network stack and a page's JavaScript must not be able to read the
+cloud metadata endpoint.
+
+`CRAWLER_ALLOW_PRIVATE_HOSTS` exists only so the test suite can crawl `127.0.0.1`. The
+app **refuses to start** with it enabled when `ENV` is production or staging.
+
+Crawls run on their own Celery queue, served by `worker-crawl` - the only image with a
+browser - so a long crawl never delays another tenant's file upload.
 
 ## Commands
 

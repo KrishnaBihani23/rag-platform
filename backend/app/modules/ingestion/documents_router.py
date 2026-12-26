@@ -90,6 +90,10 @@ class DocumentSummary(BaseModel):
     filename: str | None
     title: str | None
     kind: str | None
+    # "file" or "website": the dashboard shows a different icon for each, and a
+    # crawled page has a URL where an upload has a filename.
+    source_type: str | None = None
+    url: str | None = None
     size_bytes: int | None
     status: str
     chunk_count: int
@@ -113,6 +117,9 @@ class JobSummary(BaseModel):
     document_id: UUID | None
     stats: dict[str, Any] | None
     error: str | None
+    # `error` is stored as "code: message"; the dashboard shows only the message.
+    error_message: str | None = None
+    cancel_requested: bool = False
     started_at: datetime | None
     finished_at: datetime | None
     created_at: datetime
@@ -233,6 +240,16 @@ async def _chunk_counts(db: AsyncSession, document_ids: list[UUID]) -> dict[UUID
     return {row[0]: int(row[1]) for row in rows}
 
 
+async def _source_types(db: AsyncSession, source_ids: list[UUID]) -> dict[UUID, str]:
+    """source_id -> type, in one query, to avoid an N+1 on the document list."""
+    if not source_ids:
+        return {}
+    rows = (
+        await db.execute(select(Source.id, Source.type).where(Source.id.in_(set(source_ids))))
+    ).all()
+    return {row[0]: row[1] for row in rows}
+
+
 async def _latest_job(db: AsyncSession, document_id: UUID) -> IngestionJob | None:
     job: IngestionJob | None = await db.scalar(
         select(IngestionJob)
@@ -244,6 +261,9 @@ async def _latest_job(db: AsyncSession, document_id: UUID) -> IngestionJob | Non
 
 
 def _job_summary(job: IngestionJob) -> JobSummary:
+    message = None
+    if job.error:
+        message = job.error.split(": ", 1)[1] if ": " in job.error else job.error
     return JobSummary(
         id=job.id,
         type=job.type,
@@ -251,19 +271,25 @@ def _job_summary(job: IngestionJob) -> JobSummary:
         document_id=job.document_id,
         stats=dict(job.stats) if job.stats else None,
         error=job.error,
+        error_message=message,
+        cancel_requested=bool(job.cancel_requested),
         started_at=job.started_at,
         finished_at=job.finished_at,
         created_at=job.created_at,
     )
 
 
-def _document_summary(document: Document, chunk_count: int) -> DocumentSummary:
+def _document_summary(
+    document: Document, chunk_count: int, source_type: str | None = None
+) -> DocumentSummary:
     metadata = dict(document.metadata_ or {})
     return DocumentSummary(
         id=document.id,
         filename=document.filename,
         title=document.title,
         kind=str(metadata["kind"]) if metadata.get("kind") else None,
+        source_type=source_type,
+        url=document.canonical_url or document.url,
         size_bytes=int(metadata["size_bytes"]) if metadata.get("size_bytes") else None,  # type: ignore[call-overload]
         status=document.status,
         chunk_count=chunk_count,
@@ -491,8 +517,12 @@ async def list_documents(
     )
 
     counts = await _chunk_counts(db, [document.id for document in documents])
+    source_types = await _source_types(db, [document.source_id for document in documents])
     return DocumentPage(
-        items=[_document_summary(d, counts.get(d.id, 0)) for d in documents],
+        items=[
+            _document_summary(d, counts.get(d.id, 0), source_types.get(d.source_id))
+            for d in documents
+        ],
         total=total,
         limit=limit,
         offset=offset,
@@ -504,8 +534,11 @@ async def get_document(document_id: UUID, db: TenantDb) -> DocumentDetail:
     document = await _require_document(db, document_id)
     counts = await _chunk_counts(db, [document.id])
     job = await _latest_job(db, document.id)
+    source_types = await _source_types(db, [document.source_id])
 
-    summary = _document_summary(document, counts.get(document.id, 0))
+    summary = _document_summary(
+        document, counts.get(document.id, 0), source_types.get(document.source_id)
+    )
     return DocumentDetail(
         **summary.model_dump(),
         kb_id=document.kb_id,

@@ -57,7 +57,29 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     restart: unless-stopped
-    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=2
+    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=2 --queues=default
+    env_file:
+      - .env
+    volumes:
+      - ./backend:/app
+      - uploads:/data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Crawls only. Concurrency 1 because a crawl is mostly waiting politely, and
+  # because the browser fallback must not run several Chromium instances at once.
+  #
+  # Built from Dockerfile.crawler, which adds Chromium on top of the api image -
+  # so `docker compose build worker-crawl` depends on the api image existing.
+  worker-crawl:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.crawler
+    restart: unless-stopped
+    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=1 --queues=crawl
     env_file:
       - .env
     volumes:
@@ -87,13 +109,24 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     restart: unless-stopped
-    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=2
+    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=2 --queues=default,crawl
     env_file:
       - .env
     environment:
       DATABASE_URL: ${TEST_DATABASE_URL}
       REDIS_URL: redis://redis:6379/1
       EMBEDDER: fake
+      # The crawler integration test serves a site from the pytest container, which
+      # is on this private network. ENV=test is what makes this permissible:
+      # assert_crawler_config refuses this combination in production.
+      ENV: test
+      CRAWLER_ALLOW_PRIVATE_HOSTS: "true"
+      # The test site binds an ephemeral port, which is not 80 or 443.
+      CRAWLER_ALLOWED_PORTS: "80,443,1024-65535"
+      CRAWLER_MIN_DELAY_SECONDS: "0"
+      # No Chromium in this image; the crawler degrades to HTTP-only, which is what
+      # the integration test exercises.
+      CRAWLER_BROWSER_ENABLED: "false"
     volumes:
       - ./backend:/app
       - uploads:/data/uploads

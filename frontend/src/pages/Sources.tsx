@@ -1,5 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, FileText, Loader2, RefreshCw, Trash2, Upload, X } from 'lucide-react';
+import {
+  AlertCircle,
+  FileText,
+  Globe,
+  Loader2,
+  RefreshCw,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { useCallback, useId, useRef, useState } from 'react';
 
 import { Alert } from '@/components/ui/alert';
@@ -18,7 +27,9 @@ import {
   hasWorkInFlight,
   uploadErrorMessage,
 } from '@/lib/uploads';
+import { sourcesRefetchInterval } from '@/lib/websites';
 import { cn } from '@/lib/utils';
+import { AddWebsiteCard, WebsiteList } from '@/components/WebsiteSources';
 
 /** How often to re-check while anything is still being processed. */
 const POLL_INTERVAL_MS = 3000;
@@ -285,6 +296,25 @@ function ChunkDrawer({
   );
 }
 
+function ChunkDrawerById({
+  documentId,
+  onClose,
+}: {
+  documentId: string;
+  onClose: () => void;
+}) {
+  // The pages list only has a document id; the drawer wants the document, so it
+  // is fetched here rather than threading the whole row through the pages API.
+  const document = useQuery({
+    queryKey: ['document', documentId],
+    queryFn: () => api.document(documentId),
+  });
+
+  if (document.isPending) return null;
+  if (!document.data) return null;
+  return <ChunkDrawer document={document.data} onClose={onClose} />;
+}
+
 // --- delete confirmation ------------------------------------------------------------
 
 function ConfirmDelete({
@@ -325,6 +355,7 @@ export function SourcesPage() {
   const { data: me } = useMe();
   const queryClient = useQueryClient();
   const [viewing, setViewing] = useState<DocumentSummary | null>(null);
+  const [viewingDocumentId, setViewingDocumentId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<DocumentSummary | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -334,6 +365,16 @@ export function SourcesPage() {
 
   const knowledgeBases = useQuery({ queryKey: ['knowledge-bases'], queryFn: api.knowledgeBases });
   const kbId = knowledgeBases.data?.[0]?.id ?? null;
+
+  const sources = useQuery({
+    queryKey: ['sources', kbId],
+    queryFn: () => api.sources(kbId as string),
+    enabled: kbId !== null,
+    // Same rule as the documents list: poll only while a crawl is actually
+    // running, and stop the moment it finishes.
+    refetchInterval: (query) => sourcesRefetchInterval(query.state.data),
+  });
+  const websiteSources = (sources.data ?? []).filter((source) => source.type === 'website');
 
   const documents = useQuery({
     queryKey: ['documents', kbId],
@@ -348,6 +389,7 @@ export function SourcesPage() {
 
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['documents', kbId] });
+    void queryClient.invalidateQueries({ queryKey: ['sources', kbId] });
   }, [kbId, queryClient]);
 
   const remove = useMutation({
@@ -388,8 +430,21 @@ export function SourcesPage() {
 
       {canWrite && kbId && <UploadArea kbId={kbId} onUploaded={refresh} />}
       {!canWrite && (
-        <Alert>Your role can view these files. Ask an owner or admin to add or remove them.</Alert>
+        <Alert>
+          Your role can view these sources. Ask an owner or admin to add or remove them.
+        </Alert>
       )}
+
+      {canWrite && kbId && (
+        <AddWebsiteCard kbId={kbId} defaultMaxPages={500} onAdded={refresh} />
+      )}
+
+      <WebsiteList
+        sources={websiteSources}
+        canWrite={canWrite}
+        onChanged={refresh}
+        onViewChunks={(documentId) => setViewingDocumentId(documentId)}
+      />
 
       <Card>
         <CardHeader>
@@ -428,11 +483,31 @@ export function SourcesPage() {
                 <tbody className="divide-y divide-border">
                   {items.map((document) => (
                     <tr key={document.id}>
-                      <td className="max-w-[16rem] truncate py-3 pr-4 font-medium">
-                        {document.filename ?? 'Untitled'}
+                      <td className="max-w-[18rem] py-3 pr-4 font-medium">
+                        <span className="flex items-center gap-2">
+                          {document.source_type === 'website' ? (
+                            <Globe
+                              className="h-4 w-4 shrink-0 text-muted-foreground"
+                              aria-label="From your website"
+                            />
+                          ) : (
+                            <FileText
+                              className="h-4 w-4 shrink-0 text-muted-foreground"
+                              aria-label="Uploaded file"
+                            />
+                          )}
+                          <span className="min-w-0 truncate">
+                            {document.filename ?? document.title ?? document.url ?? 'Untitled'}
+                          </span>
+                        </span>
+                        {document.source_type === 'website' && document.url && (
+                          <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                            {document.url}
+                          </span>
+                        )}
                       </td>
                       <td className="py-3 pr-4 uppercase text-muted-foreground">
-                        {document.kind ?? '-'}
+                        {document.source_type === 'website' ? 'page' : (document.kind ?? '-')}
                       </td>
                       <td className="py-3 pr-4 tabular-nums text-muted-foreground">
                         {formatBytes(document.size_bytes)}
@@ -489,6 +564,12 @@ export function SourcesPage() {
       </Card>
 
       {viewing && <ChunkDrawer document={viewing} onClose={() => setViewing(null)} />}
+      {viewingDocumentId && (
+        <ChunkDrawerById
+          documentId={viewingDocumentId}
+          onClose={() => setViewingDocumentId(null)}
+        />
+      )}
       {deleting && (
         <ConfirmDelete
           document={deleting}

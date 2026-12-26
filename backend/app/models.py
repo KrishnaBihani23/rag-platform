@@ -24,6 +24,7 @@ from app.modules.auth.models import AppUser, EmailVerificationToken, UserSession
 from app.modules.billing.models import Plan, Subscription
 from app.modules.ingestion.models import (
     Chunk,
+    CrawlPage,
     Document,
     IngestionJob,
     KnowledgeBase,
@@ -35,6 +36,7 @@ __all__ = [
     "AppUser",
     "Bot",
     "Chunk",
+    "CrawlPage",
     "Document",
     "EmailVerificationToken",
     "IngestionJob",

@@ -8,13 +8,16 @@ from celery import Celery
 # foreign key to `tenants` even though no task imports the tenants module. See
 # app/models.py - this is the import that stops it being "unused".
 from app import models as _models  # noqa: F401
-from app.core.config import get_settings
+from app.core.config import assert_crawler_config, get_settings
 
 # Registers the worker_process_init hook that preloads tiktoken and warms the
 # embedding connection in each forked child. See app/workers/startup.py.
 from app.workers import startup as _startup  # noqa: F401
 
 _settings = get_settings()
+# The worker is the process that actually fetches URLs, so this matters here
+# even more than in the API.
+assert_crawler_config(_settings)
 
 celery_app = Celery(
     "rag_platform",
@@ -24,6 +27,7 @@ celery_app = Celery(
         "app.workers.tasks.system",
         "app.workers.tasks.auth",
         "app.workers.tasks.ingestion",
+        "app.workers.tasks.crawl",
     ],
 )
 
@@ -33,4 +37,12 @@ celery_app.conf.update(
     result_serializer="json",
     timezone="UTC",
     enable_utc=True,
+    task_default_queue="default",
+    # Crawls get their own queue, served by its own worker. A crawl runs for
+    # minutes; on the shared queue it would sit in front of every other tenant's
+    # file upload. The routing lives here rather than on each task so that the
+    # queue layout is visible in one place.
+    task_routes={
+        "crawl.*": {"queue": "crawl"},
+    },
 )

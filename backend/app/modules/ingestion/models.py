@@ -70,6 +70,14 @@ class IngestionJob(UUIDPKMixin, TimestampMixin, Base):
     error: Mapped[str | None]
     started_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+    # Cooperative cancellation. Checked between pages and between phases, so a
+    # cancelled crawl keeps whatever it had already indexed - unlike a Celery
+    # revoke, which kills the process mid-write.
+    #
+    # default=False is load-bearing: without it SQLAlchemy sends an explicit NULL
+    # for any INSERT that omits the column, and the database's own DEFAULT false
+    # never applies - a NotNullViolation rather than the obvious fallback.
+    cancel_requested: Mapped[bool] = mapped_column(default=False)
 
 
 class Document(UUIDPKMixin, TimestampMixin, Base):
@@ -124,3 +132,50 @@ class Chunk(UUIDPKMixin, TimestampMixin, Base):
     metadata_: Mapped[dict[str, object]] = mapped_column("metadata", JSONB)
     flags: Mapped[list[str]] = mapped_column(ARRAY(Text))
     index_version: Mapped[int | None]
+
+
+class CrawlPage(UUIDPKMixin, TimestampMixin, Base):
+    """One URL considered by one crawl, and what became of it.
+
+    The ledger behind "why isn't this page in my chatbot?". `blocks` holds the
+    phase-1 extraction so phase 2 can do site-wide boilerplate removal and
+    deduplication without refetching anything.
+    """
+
+    __tablename__ = "crawl_pages"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["job_id", "tenant_id"],
+            ["ingestion_jobs.id", "ingestion_jobs.tenant_id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["source_id", "tenant_id"],
+            ["sources.id", "sources.tenant_id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["document_id", "tenant_id"],
+            ["documents.id", "documents.tenant_id"],
+            ondelete="SET NULL",
+        ),
+    )
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"))
+    job_id: Mapped[uuid.UUID]
+    source_id: Mapped[uuid.UUID]
+    url: Mapped[str]
+    canonical_url: Mapped[str | None]
+    depth: Mapped[int]
+    discovered_from: Mapped[str | None]
+    status: Mapped[str]
+    reason: Mapped[str | None]
+    http_status: Mapped[int | None]
+    fetch_method: Mapped[str | None]
+    content_hash: Mapped[str | None]
+    etag: Mapped[str | None]
+    last_modified: Mapped[str | None]
+    sitemap_lastmod: Mapped[str | None]
+    document_id: Mapped[uuid.UUID | None]
+    blocks: Mapped[list[dict[str, object]] | None] = mapped_column(JSONB)
+    word_count: Mapped[int | None]

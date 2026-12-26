@@ -46,6 +46,25 @@ dependencies = [
     # line that lifts that cap.
     "litellm==1.95.1",
     "tenacity==9.0.0",
+    # --- website crawler ---
+    # robots.txt parsing. Protego is Scrapy's parser: it handles the wildcard and
+    # Crawl-delay extensions that the stdlib's robotparser ignores.
+    "protego==0.3.1",
+    # Main-content extraction (strips nav/footer/boilerplate).
+    "trafilatura==1.12.2",
+    # Fallback extraction when trafilatura returns almost nothing.
+    "beautifulsoup4==4.12.3",
+    "lxml==5.3.0",
+    # XML parsing hardened against entity-expansion bombs; sitemaps are attacker
+    # -influenced input.
+    "defusedxml==0.7.1",
+    # MinHash near-duplicate detection across a site's pages.
+    "datasketch==1.6.5",
+    # Registrable-domain extraction, using its BUNDLED suffix list (no network).
+    "tldextract==5.1.3",
+    # Headless Chromium for JS-only pages. The browser binary is installed only in
+    # the crawler worker image, not in the API image.
+    "playwright==1.49.1",
 ]
 
 [dependency-groups]

@@ -173,12 +173,91 @@ export interface JobSummary {
   id: string;
   type: string;
   status: 'queued' | 'running' | 'succeeded' | 'partial' | 'failed';
-  document_id: string | null;
+  document_id?: string | null;
   stats: Record<string, unknown> | null;
   error: string | null;
+  /** The message half of the stored "code: message"; already written for a reader. */
+  error_message: string | null;
+  cancel_requested: boolean;
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
+}
+
+/** Counters the crawl task records. Every field is optional: an older job, or one
+ *  that failed early, simply has fewer of them. */
+export interface CrawlStats {
+  discovered?: number;
+  fetched_http?: number;
+  fetched_browser?: number;
+  documents_indexed?: number;
+  documents_unchanged?: number;
+  duplicates?: number;
+  linked_files_queued?: number;
+  chunks?: number;
+  embedded_tokens?: number;
+  skipped_by_reason?: Record<string, number>;
+  failed_by_reason?: Record<string, number>;
+}
+
+export interface SourceSummary {
+  id: string;
+  kb_id: string;
+  type: 'file' | 'website';
+  url: string | null;
+  status: string;
+  crawl_config: {
+    start_url?: string;
+    max_pages?: number;
+    include_patterns?: string[];
+    exclude_patterns?: string[];
+    include_subdomains?: boolean;
+  };
+  document_count: number;
+  last_synced_at: string | null;
+  created_at: string;
+  latest_job: JobSummary | null;
+}
+
+export type CrawlPageStatus =
+  | 'queued'
+  | 'fetched'
+  | 'indexed'
+  | 'skipped'
+  | 'duplicate'
+  | 'failed'
+  | 'blocked';
+
+export interface CrawlPageSummary {
+  id: string;
+  url: string;
+  canonical_url: string | null;
+  depth: number;
+  status: CrawlPageStatus;
+  reason: string | null;
+  /** Already in plain words; the backend owns the wording so every client agrees. */
+  reason_label: string | null;
+  http_status: number | null;
+  fetch_method: 'http' | 'browser' | null;
+  word_count: number | null;
+  document_id: string | null;
+  created_at: string;
+}
+
+export interface CrawlAccepted {
+  source_id: string;
+  job_id: string;
+  url: string;
+  max_pages: number;
+  status: string;
+}
+
+export interface WebsiteRequest {
+  url: string;
+  max_pages?: number;
+  include_patterns?: string[];
+  exclude_patterns?: string[];
+  include_subdomains?: boolean;
 }
 
 export interface DocumentSummary {
@@ -186,6 +265,8 @@ export interface DocumentSummary {
   filename: string | null;
   title: string | null;
   kind: string | null;
+  source_type: 'file' | 'website' | null;
+  url: string | null;
   size_bytes: number | null;
   status: DocumentStatus;
   chunk_count: number;
@@ -274,4 +355,28 @@ export const api = {
   reindexDocument: (documentId: string) =>
     apiRequest<UploadAccepted>(`/documents/${documentId}/reindex`, { method: 'POST' }),
   job: (jobId: string) => apiRequest<JobSummary>(`/jobs/${jobId}`),
+
+  // --- website sources ---
+  sources: (kbId: string) => apiRequest<SourceSummary[]>(`/knowledge-bases/${kbId}/sources`),
+  addWebsite: (kbId: string, payload: WebsiteRequest) =>
+    apiRequest<CrawlAccepted>(`/knowledge-bases/${kbId}/sources/website`, {
+      method: 'POST',
+      body: payload,
+    }),
+  sourcePages: (
+    sourceId: string,
+    params: { status?: string; limit?: number; offset?: number } = {},
+  ) => {
+    const query = new URLSearchParams();
+    if (params.status) query.set('status', params.status);
+    query.set('limit', String(params.limit ?? 200));
+    query.set('offset', String(params.offset ?? 0));
+    return apiRequest<Page<CrawlPageSummary>>(`/sources/${sourceId}/pages?${query}`);
+  },
+  recrawl: (sourceId: string) =>
+    apiRequest<CrawlAccepted>(`/sources/${sourceId}/recrawl`, { method: 'POST' }),
+  cancelJob: (jobId: string) =>
+    apiRequest<JobSummary>(`/jobs/${jobId}/cancel`, { method: 'POST' }),
+  deleteSource: (sourceId: string) =>
+    apiRequest<void>(`/sources/${sourceId}`, { method: 'DELETE' }),
 };

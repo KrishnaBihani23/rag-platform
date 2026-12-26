@@ -6,7 +6,7 @@ rather than letting the app start in a half-configured state.
 
 from __future__ import annotations
 
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from typing import Final
 
 from pydantic import Field
@@ -62,6 +62,61 @@ class Settings(BaseSettings):
     # provider rate-limits: an unbounded fan-out earns a wall of 429s.
     embedding_concurrency: int = Field(default=4, ge=1, le=32, alias="EMBEDDING_CONCURRENCY")
 
+    # --- crawler -------------------------------------------------------------
+    # An honest User-Agent. A crawler that hides what it is cannot be blocked by a
+    # site that does not want it, which is not a position we want to be in.
+    crawler_user_agent: str = Field(
+        default="RagPlatformBot/0.1 (+https://ragplatform.example/bot)",
+        alias="CRAWLER_USER_AGENT",
+    )
+    # THE SSRF KILL SWITCH. False everywhere except a test environment that needs
+    # to crawl a local test server. Enforced at startup: see assert_crawler_config.
+    crawler_allow_private_hosts: bool = Field(default=False, alias="CRAWLER_ALLOW_PRIVATE_HOSTS")
+    # Ports the crawler may connect to. A non-standard port is usually an internal
+    # service, so the default is the two web ports and nothing else.
+    crawler_allowed_ports: str = Field(default="80,443", alias="CRAWLER_ALLOWED_PORTS")
+    crawler_connect_timeout: float = Field(default=5.0, alias="CRAWLER_CONNECT_TIMEOUT")
+    crawler_read_timeout: float = Field(default=15.0, alias="CRAWLER_READ_TIMEOUT")
+    crawler_max_body_mb: int = Field(default=5, alias="CRAWLER_MAX_BODY_MB")
+    crawler_max_depth: int = Field(default=4, alias="CRAWLER_MAX_DEPTH")
+    crawler_max_redirects: int = Field(default=5, alias="CRAWLER_MAX_REDIRECTS")
+    # Concurrent requests to ONE domain. Politeness, not throughput.
+    crawler_per_domain_concurrency: int = Field(default=3, alias="CRAWLER_PER_DOMAIN_CONCURRENCY")
+    # Floor on the gap between requests to one domain, whatever robots.txt says.
+    crawler_min_delay_seconds: float = Field(default=0.5, alias="CRAWLER_MIN_DELAY_SECONDS")
+    crawler_max_linked_files: int = Field(default=20, alias="CRAWLER_MAX_LINKED_FILES")
+    # Playwright is slow and heavy, so it is a fallback, not the default path.
+    crawler_browser_enabled: bool = Field(default=True, alias="CRAWLER_BROWSER_ENABLED")
+    crawler_browser_timeout_ms: int = Field(default=20000, alias="CRAWLER_BROWSER_TIMEOUT_MS")
+    # Below this many words, the HTTP fetch is assumed to be an empty SPA shell.
+    crawler_browser_word_threshold: int = Field(default=200, alias="CRAWLER_BROWSER_WORD_THRESHOLD")
+
+    @cached_property
+    def crawler_allowed_ports_set(self) -> frozenset[int]:
+        """Parses "80,443" and, for test environments, "1024-65535" ranges.
+
+        Cached: validate_url consults it for every URL and every redirect hop, and
+        a range expands to tens of thousands of integers.
+
+        Ranges exist so the test suite can allow the ephemeral port its local
+        server binds to, without weakening the production default.
+        """
+        ports: set[int] = set()
+        for part in self.crawler_allowed_ports.split(","):
+            item = part.strip()
+            if not item:
+                continue
+            if "-" in item:
+                low, _, high = item.partition("-")
+                ports.update(range(int(low), int(high) + 1))
+            else:
+                ports.add(int(item))
+        return frozenset(ports)
+
+    @property
+    def crawler_max_body_bytes(self) -> int:
+        return self.crawler_max_body_mb * 1024 * 1024
+
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_mb * 1024 * 1024
@@ -70,6 +125,32 @@ class Settings(BaseSettings):
     def cors_origins_list(self) -> list[str]:
         """CORS_ORIGINS as a parsed list, splitting the comma-separated env value."""
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+
+class UnsafeConfiguration(RuntimeError):
+    """A configuration that would be dangerous in production."""
+
+
+def assert_crawler_config(settings: Settings) -> None:
+    """Refuses to start with the SSRF guard disabled outside a test environment.
+
+    CRAWLER_ALLOW_PRIVATE_HOSTS exists so the test suite can crawl a server on
+    127.0.0.1. In production it would turn every customer-supplied URL into a
+    request our own network will happily route - the cloud metadata endpoint
+    included. A silent misconfiguration here is the difference between a crawler
+    and an internal port scanner, so it fails loudly at boot rather than quietly
+    at request time.
+    """
+    if settings.crawler_allow_private_hosts and settings.env.strip().lower() in {
+        "production",
+        "prod",
+        "staging",
+    }:
+        raise UnsafeConfiguration(
+            "CRAWLER_ALLOW_PRIVATE_HOSTS=true is not allowed when "
+            f"ENV={settings.env!r}. It disables the SSRF guard and must only ever "
+            "be set in a test environment."
+        )
 
 
 @lru_cache

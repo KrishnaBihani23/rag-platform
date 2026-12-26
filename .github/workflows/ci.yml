@@ -47,6 +47,11 @@ jobs:
       LOG_LEVEL: INFO
       CORS_ORIGINS: ""
       PGPASSWORD: postgres_ci_password
+      # The test client speaks plain http, so a Secure cookie would be set by the
+      # server and then never sent back - every authenticated request 401s. The
+      # production default is true; this is the one place it must not be.
+      SESSION_COOKIE_SECURE: "false"
+      DASHBOARD_ORIGIN: http://localhost:5173
       # Both the API tests and the worker run on this machine, so a plain path is
       # the shared volume's equivalent. The default (/data/uploads) does not exist
       # on a runner.
@@ -58,6 +63,16 @@ jobs:
       # No embedding key exists in CI, and none is needed: every test either uses
       # FakeEmbedder or is marked `live` and excluded.
       EMBEDDER: fake
+      # The crawler tests serve a site on 127.0.0.1, so the SSRF guard has to be
+      # relaxed - which is only permitted because ENV is `test`. The app refuses
+      # to start with this combination when ENV is production or staging, and
+      # tests/crawler/test_ssrf.py overrides both back to the production values.
+      CRAWLER_ALLOW_PRIVATE_HOSTS: "true"
+      CRAWLER_ALLOWED_PORTS: "80,443,1024-65535"
+      CRAWLER_MIN_DELAY_SECONDS: "0"
+      # No Chromium on the runner; the browser tests skip and are run separately
+      # against the crawler image.
+      CRAWLER_BROWSER_ENABLED: "false"
 
     steps:
       - uses: actions/checkout@v4
@@ -168,7 +183,7 @@ jobs:
           EMBEDDER: fake
         run: |
           uv run celery -A app.workers.celery_app worker --loglevel=info --concurrency=2 \
-            > /tmp/celery-worker.log 2>&1 &
+            --queues=default,crawl > /tmp/celery-worker.log 2>&1 &
           for i in $(seq 1 30); do
             if uv run celery -A app.workers.celery_app inspect ping >/dev/null 2>&1; then
               echo "worker is up"; exit 0
@@ -191,6 +206,62 @@ jobs:
       - name: Celery worker log
         if: always()
         run: cat /tmp/celery-worker.log || true
+
+  # The Playwright tests need a real browser, which the api image deliberately
+  # does not ship. Its own job so a missing browser cannot silently skip them in
+  # the main suite.
+  browser:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    env:
+      ENV: test
+      APP_NAME: rag-platform
+      LOG_LEVEL: INFO
+      CORS_ORIGINS: ""
+      DATABASE_URL: postgresql+psycopg://unused:unused@localhost:5432/unused
+      MIGRATION_DATABASE_URL: postgresql+psycopg://unused:unused@localhost:5432/unused
+      TEST_DATABASE_URL: postgresql+psycopg://unused:unused@localhost:5432/unused
+      TEST_MIGRATION_DATABASE_URL: postgresql+psycopg://unused:unused@localhost:5432/unused
+      REDIS_URL: redis://localhost:6379/0
+      UPLOAD_DIR: /tmp/rag-uploads
+      TIKTOKEN_CACHE_DIR: /tmp/tiktoken-cache
+      EMBEDDER: fake
+      CRAWLER_ALLOW_PRIVATE_HOSTS: "true"
+      CRAWLER_ALLOWED_PORTS: "80,443,1024-65535"
+      CRAWLER_MIN_DELAY_SECONDS: "0"
+      CRAWLER_BROWSER_ENABLED: "true"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          version: "0.5.11"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --all-groups
+
+      - name: Install Chromium
+        run: uv run playwright install --with-deps chromium
+
+      - name: Warm the tiktoken cache
+        run: |
+          mkdir -p "$TIKTOKEN_CACHE_DIR" "$UPLOAD_DIR"
+          uv run python -c "import tiktoken; tiktoken.get_encoding('cl100k_base').encode('warm')"
+
+      # These tests need no database: they render a local page in a browser and
+      # assert on what the route handler allowed.
+      - name: Playwright tests
+        run: uv run pytest tests/crawler/test_browser.py -m slow -v
 
   frontend:
     runs-on: ubuntu-latest
