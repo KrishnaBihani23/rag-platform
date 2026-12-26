@@ -12,7 +12,6 @@ the environment, so it skips cleanly rather than failing on a fresh database.
 from __future__ import annotations
 
 import asyncio
-import os
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -89,9 +88,7 @@ async def demo() -> Any:
                     {"name": DEMO_INSTITUTE},
                 )
             if tenant_id is None:
-                pytest.skip(
-                    "the demo knowledge base is not loaded; run `make demo-load`"
-                )
+                pytest.skip("the demo knowledge base is not loaded; run `make demo-load`")
 
             async with tenant_session(UUID(str(tenant_id))) as session:
                 bot = await session.scalar(select(Bot))
