@@ -1,14 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  AlertCircle,
-  FileText,
-  Globe,
-  Loader2,
-  RefreshCw,
-  Trash2,
-  Upload,
-  X,
-} from 'lucide-react';
+import { AlertCircle, FileText, Globe, Loader2, RefreshCw, Trash2, Upload, X } from 'lucide-react';
 import { useCallback, useId, useRef, useState } from 'react';
 
 import { Alert } from '@/components/ui/alert';
@@ -34,10 +25,7 @@ import { AddWebsiteCard, WebsiteList } from '@/components/WebsiteSources';
 /** How often to re-check while anything is still being processed. */
 const POLL_INTERVAL_MS = 3000;
 
-type UploadState =
-  | { phase: 'uploading' }
-  | { phase: 'done' }
-  | { phase: 'error'; message: string };
+type UploadState = { phase: 'uploading' } | { phase: 'done' } | { phase: 'error'; message: string };
 
 interface PendingUpload {
   key: string;
@@ -243,12 +231,7 @@ function ChunkDrawer({
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end">
-      <button
-        type="button"
-        aria-label="Close"
-        className="flex-1 bg-black/30"
-        onClick={onClose}
-      />
+      <button type="button" aria-label="Close" className="flex-1 bg-black/30" onClick={onClose} />
       <aside className="flex h-full w-full max-w-xl flex-col overflow-hidden border-l border-border bg-card shadow-xl">
         <header className="flex items-start justify-between gap-3 border-b border-border p-4">
           <div className="min-w-0">
@@ -296,13 +279,7 @@ function ChunkDrawer({
   );
 }
 
-function ChunkDrawerById({
-  documentId,
-  onClose,
-}: {
-  documentId: string;
-  onClose: () => void;
-}) {
+function ChunkDrawerById({ documentId, onClose }: { documentId: string; onClose: () => void }) {
   // The pages list only has a document id; the drawer wants the document, so it
   // is fetched here rather than threading the whole row through the pages API.
   const document = useQuery({
@@ -330,7 +307,11 @@ function ConfirmDelete({
 }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div role="dialog" aria-modal="true" className="w-full max-w-md rounded-lg bg-card p-6 shadow-xl">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="w-full max-w-md rounded-lg bg-card p-6 shadow-xl"
+      >
         <h2 className="text-base font-semibold">Remove this file?</h2>
         <p className="mt-2 text-sm text-muted-foreground">
           <span className="font-medium text-foreground">{doc.filename}</span> will be removed from
@@ -411,7 +392,18 @@ export function SourcesPage() {
     onError: (error) => setActionError(uploadErrorMessage(error)),
   });
 
+  const setEnabled = useMutation({
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
+      api.setDocumentEnabled(id, enabled),
+    onSuccess: () => {
+      setActionError(null);
+      refresh();
+    },
+    onError: (error) => setActionError(uploadErrorMessage(error)),
+  });
+
   const items = documents.data?.items ?? [];
+  const answerable = documents.data?.answerable_chunk_count ?? 0;
 
   return (
     <div className="space-y-6">
@@ -435,9 +427,7 @@ export function SourcesPage() {
         </Alert>
       )}
 
-      {canWrite && kbId && (
-        <AddWebsiteCard kbId={kbId} defaultMaxPages={500} onAdded={refresh} />
-      )}
+      {canWrite && kbId && <AddWebsiteCard kbId={kbId} defaultMaxPages={500} onAdded={refresh} />}
 
       <WebsiteList
         sources={websiteSources}
@@ -452,7 +442,9 @@ export function SourcesPage() {
           <CardDescription>
             {documents.isPending
               ? 'Loading...'
-              : `${items.length} file${items.length === 1 ? '' : 's'}`}
+              : `${items.length} file${items.length === 1 ? '' : 's'} · ${answerable} piece${
+                  answerable === 1 ? '' : 's'
+                } in your chatbot`}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -476,6 +468,7 @@ export function SourcesPage() {
                     <th className="py-2 pr-4 font-medium">Size</th>
                     <th className="py-2 pr-4 font-medium">Status</th>
                     <th className="py-2 pr-4 font-medium">Pieces</th>
+                    <th className="py-2 pr-4 font-medium">Use in answers</th>
                     <th className="py-2 pr-4 font-medium">Uploaded</th>
                     <th className="py-2 font-medium" />
                   </tr>
@@ -517,6 +510,29 @@ export function SourcesPage() {
                       </td>
                       <td className="py-3 pr-4 tabular-nums text-muted-foreground">
                         {document.chunk_count}
+                      </td>
+                      <td className="py-3 pr-4">
+                        <label
+                          className="inline-flex cursor-pointer items-center gap-2"
+                          title="Turn off for outdated pages such as last year's fees."
+                        >
+                          <input
+                            type="checkbox"
+                            className="h-4 w-4 cursor-pointer accent-primary disabled:cursor-not-allowed"
+                            checked={document.enabled}
+                            disabled={!canWrite || setEnabled.isPending}
+                            aria-label={`Use ${document.filename ?? 'this document'} in answers`}
+                            onChange={(event) =>
+                              setEnabled.mutate({
+                                id: document.id,
+                                enabled: event.target.checked,
+                              })
+                            }
+                          />
+                          <span className="text-xs text-muted-foreground">
+                            {document.enabled ? 'On' : 'Off'}
+                          </span>
+                        </label>
                       </td>
                       <td className="py-3 pr-4 text-muted-foreground">
                         {new Date(document.created_at).toLocaleDateString()}

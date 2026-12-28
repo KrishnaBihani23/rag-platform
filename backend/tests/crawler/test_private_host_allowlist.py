@@ -256,3 +256,43 @@ def test_the_blunt_flag_is_still_refused_in_production() -> None:
     with pytest.raises(UnsafeConfiguration) as caught:
         assert_crawler_config(_settings(env="production", crawler_allow_private_hosts=True))
     assert "CRAWLER_ALLOW_PRIVATE_HOSTS" in str(caught.value)
+
+
+# --- the reranker build arg ------------------------------------------------
+
+
+def test_an_onnx_reranker_without_the_model_in_the_image_refuses_to_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Day 14 made RERANKER=noop the default and the model an opt-in build arg.
+
+    Without this check the first question of a fresh process would try to fetch
+    88 MB from huggingface.co - on a visitor's first question, or not at all if
+    the network is closed. Failing at boot with a message naming the build arg is
+    something someone can act on.
+    """
+    from app.core.config import RERANKER_MARKER, assert_reranker_config
+
+    monkeypatch.setattr("os.path.exists", lambda path: path != RERANKER_MARKER)
+
+    for name in ("onnx", "cross-encoder", "CROSS_ENCODER"):
+        with pytest.raises(UnsafeConfiguration) as caught:
+            assert_reranker_config(_settings(reranker=name))
+        assert "INCLUDE_RERANKER=true" in str(caught.value)
+        assert "RERANKER=noop" in str(caught.value)
+
+
+def test_the_noop_reranker_needs_no_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.config import RERANKER_MARKER, assert_reranker_config
+
+    monkeypatch.setattr("os.path.exists", lambda path: path != RERANKER_MARKER)
+    assert_reranker_config(_settings(reranker="noop"))
+
+
+def test_an_onnx_reranker_starts_when_the_model_is_present(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import RERANKER_MARKER, assert_reranker_config
+
+    monkeypatch.setattr("os.path.exists", lambda path: path == RERANKER_MARKER)
+    assert_reranker_config(_settings(reranker="onnx"))

@@ -36,6 +36,7 @@ from app.modules.ingestion.embedding import (
     Embedder,
     EmbeddingError,
     TransientEmbeddingError,
+    embedding_cost_inr,
     get_embedder,
 )
 from app.modules.ingestion.extractors import extract
@@ -95,6 +96,8 @@ class JobStats:
             "chunks": self.chunks,
             "embedded_tokens": self.embedded_tokens,
             "embedding_model": self.embedding_model,
+            # So a job row says what it cost, not just what it did.
+            "embedding_cost_inr": embedding_cost_inr(self.embedded_tokens),
             **self.timings.as_dict(),
             **self.extra,
         }

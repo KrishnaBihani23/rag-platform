@@ -92,6 +92,7 @@ async def _run_eval(dataset_id: UUID, label: str) -> UUID:
     """Starts a run in-process and waits for it. Returns the run id."""
     from datetime import UTC, datetime
 
+    import app.models  # noqa: F401 - registers every table so foreign keys resolve
     from app.core.db import async_session_factory
     from app.core.tenancy import tenant_session
     from app.modules.evaluation.judge import get_judge

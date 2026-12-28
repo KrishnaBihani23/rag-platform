@@ -8,7 +8,7 @@ from celery import Celery
 # foreign key to `tenants` even though no task imports the tenants module. See
 # app/models.py - this is the import that stops it being "unused".
 from app import models as _models  # noqa: F401
-from app.core.config import assert_crawler_config, get_settings
+from app.core.config import assert_crawler_config, assert_reranker_config, get_settings
 
 # Registers the worker_process_init hook that preloads tiktoken and warms the
 # embedding connection in each forked child. See app/workers/startup.py.
@@ -18,6 +18,8 @@ _settings = get_settings()
 # The worker is the process that actually fetches URLs, so this matters here
 # even more than in the API.
 assert_crawler_config(_settings)
+# The workers preload the reranker per forked child, so they need the same check.
+assert_reranker_config(_settings)
 
 celery_app = Celery(
     "rag_platform",

@@ -14,6 +14,8 @@ model that has been retired, or a provider that silently returns 512 dimensions.
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from app.core.config import EMBEDDING_DIMENSIONS, get_settings
@@ -52,6 +54,12 @@ def test_the_real_provider_returns_vectors_of_the_expected_width() -> None:
     assert vectors[0] != vectors[1]
 
 
+def _cosine(a: list[float], b: list[float]) -> float:
+    numerator = sum(x * y for x, y in zip(a, b, strict=True))
+    magnitude = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    return (numerator / magnitude) if magnitude else 0.0
+
+
 def test_a_query_embeds_through_the_same_model() -> None:
     """Query and document vectors must come from one model, or similarity is
     meaningless. This is the only test that can prove it end to end."""
@@ -61,6 +69,15 @@ def test_a_query_embeds_through_the_same_model() -> None:
     document = embedder.embed_documents(["course fees"])[0]
 
     assert len(query) == EMBEDDING_DIMENSIONS
-    # The same text through both paths gives the same vector (these models are
-    # deterministic), which is exactly the property retrieval depends on.
-    assert query == pytest.approx(document, abs=1e-6)
+
+    # COSINE SIMILARITY, not equality. The property retrieval depends on is that
+    # both paths land in the same place in the vector space, and cosine is the
+    # measure retrieval itself uses - so it is the one worth asserting.
+    #
+    # Bitwise equality was the original assertion and it was wrong: the provider
+    # does not guarantee identical floats for identical input, and this test
+    # failed once with 1099 of 1536 elements differing, then passed on a re-run.
+    # A test that fails on provider float noise teaches people to re-run tests
+    # instead of reading them.
+    similarity = _cosine(query, document)
+    assert similarity >= 0.999, f"query and document vectors diverged: cosine={similarity:.6f}"

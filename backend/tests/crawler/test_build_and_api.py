@@ -569,3 +569,47 @@ async def test_crawl_pages_are_scoped_to_the_tenant(
         theirs = await session.scalar(select(text("count(*)")).select_from(CrawlPage))
     assert theirs == 0, "another tenant can see this crawl's pages"
     assert accepted["source_id"]
+
+
+async def test_deleting_a_source_soft_deletes_it_rather_than_marking_it_failed(
+    api: AsyncClient,
+    origin_headers: dict[str, str],
+    kb_id: str,
+    site: LocalSite,
+    owner: dict[str, Any],
+) -> None:
+    """Regression test for a real bug.
+
+    DELETE removed the documents and chunks but left the source at status
+    'failed' - a state that means "the crawl broke". A website the customer
+    deliberately removed therefore came back in the dashboard as an error they
+    could not clear, and stayed in every source list forever.
+    """
+    accepted = await _add_website(api, origin_headers, kb_id, site)
+    source_id = accepted["source_id"]
+
+    deleted = await api.request("DELETE", f"/api/v1/sources/{source_id}", headers=origin_headers)
+    assert deleted.status_code == 204
+
+    async with tenant_session(UUID(owner["tenant_id"])) as session:
+        row = (
+            await session.execute(
+                text("SELECT status, deleted_at FROM sources WHERE id = :s"),
+                {"s": source_id},
+            )
+        ).one()
+    status_value, deleted_at = row
+    assert status_value == "deleted", f"source left at status {status_value!r}"
+    assert deleted_at is not None
+
+    # Gone from the list the dashboard renders.
+    listed = await api.get(f"/api/v1/knowledge-bases/{kb_id}/sources", headers=origin_headers)
+    assert listed.status_code == 200
+    assert all(s["id"] != source_id for s in listed.json())
+
+    # And gone as far as every other endpoint is concerned, so it cannot be
+    # recrawled back into existence.
+    assert (
+        await api.post(f"/api/v1/sources/{source_id}/recrawl", headers=origin_headers)
+    ).status_code == 404
+    assert (await api.get(f"/api/v1/sources/{source_id}/pages")).status_code in (401, 404)

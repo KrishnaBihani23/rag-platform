@@ -30,6 +30,7 @@ function doc(overrides: Partial<DocumentSummary> = {}): DocumentSummary {
     source_type: 'file',
     url: null,
     status: 'pending',
+    enabled: true,
     chunk_count: 0,
     error_code: null,
     error_message: null,

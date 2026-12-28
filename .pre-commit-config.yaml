@@ -1,0 +1,67 @@
+# Runs the same checks CI runs, on staged files, before the commit exists.
+#
+# This is here because of a mistake made twice: formatting was run BEFORE the
+# final edit and the unformatted result was pushed, and CI caught it both times.
+# CI catching it is the system working, but it costs a round trip and a commit
+# that says nothing except "reformat".
+#
+#   pip install pre-commit && pre-commit install
+#
+# The hooks run against the LOCAL toolchain rather than inside Docker: a commit
+# hook that starts a container takes long enough that people pass --no-verify,
+# and a hook that is routinely bypassed is worse than no hook. The versions here
+# are pinned to the ones in backend/pyproject.toml and frontend/package.json;
+# they must be bumped together, which the comment on each hook says.
+repos:
+  # --- backend: ruff, pinned to the version in backend/pyproject.toml ---------
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.8.4
+    hooks:
+      - id: ruff-format
+        name: ruff format (backend)
+        files: ^backend/.*\.py$
+      - id: ruff
+        name: ruff check (backend)
+        files: ^backend/.*\.py$
+        args: [--fix]
+
+  # --- frontend and widget: eslint + prettier, via the local node_modules -----
+  #
+  # `language: system` rather than a mirrored repo, so the hook uses exactly the
+  # eslint and prettier the project already pins. It is skipped silently when
+  # node_modules is absent, because a backend-only contributor should not be
+  # blocked by a frontend toolchain they have not installed.
+  - repo: local
+    hooks:
+      - id: frontend-prettier
+        name: prettier (frontend, widget)
+        language: system
+        pass_filenames: true
+        files: ^(frontend|widget)/.*\.(ts|tsx|css|json)$
+        entry: scripts/precommit-node.sh prettier
+
+      - id: frontend-eslint
+        name: eslint (frontend, widget)
+        language: system
+        pass_filenames: true
+        files: ^(frontend|widget)/.*\.(ts|tsx)$
+        entry: scripts/precommit-node.sh eslint
+
+  # --- the things that are always worth catching ------------------------------
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      # demo-data/ is fixture content the demo site serves byte-for-byte.
+      - id: trailing-whitespace
+        exclude: ^demo-data/
+      - id: end-of-file-fixer
+        exclude: ^demo-data/
+      - id: check-merge-conflict
+      - id: check-yaml
+        # The CI workflow's heredocs rely on literal block scalars; check-yaml
+        # parsing it is what would have caught the folded-scalar bug on day 6.
+        files: ^\.github/.*\.ya?ml$
+      - id: detect-private-key
+      # A belt-and-braces guard on the rule that matters most in this repo.
+      - id: check-added-large-files
+        args: [--maxkb=600]

@@ -77,6 +77,13 @@ async def _generate(
                         Chunk.kb_id == dataset.kb_id,
                         Chunk.index_version == index_version,
                         Document.deleted_at.is_(None),
+                        # A question generated from a disabled document is a
+                        # question the bot is supposed to refuse, scored as one it
+                        # should answer. Day 14 produced exactly that: two items
+                        # took their reference answer from the superseded 2025 fee
+                        # circular, so the bot was marked WRONG for quoting the
+                        # current figure.
+                        Document.enabled.is_(True),
                     )
                     .order_by(Chunk.document_id, Chunk.ordinal)
                 )

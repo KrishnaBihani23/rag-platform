@@ -1,21 +1,36 @@
 """Test group 2 (slow): the real ONNX cross-encoder.
 
 Marked `slow` because loading the model costs seconds. It is not marked `live`:
-the model is baked into the image at build time, so this needs no network and
-runs in CI.
+when the model is in the image it needs no network.
+
+SKIPPED WHEN THE MODEL IS ABSENT. Since day 14 made RERANKER=noop the measured
+default, the 88 MB model is only in the image when it was built with
+--build-arg INCLUDE_RERANKER=true. Downloading it from huggingface.co to satisfy
+a test would make the suite depend on a third party and quietly add 88 MB to
+every CI job, so the honest behaviour is to skip and say why.
 """
 
 from __future__ import annotations
 
+import os
 import time
 
 import pytest
 
-from app.core.config import get_settings
+from app.core.config import RERANKER_MARKER, get_settings
 from app.modules.retrieval.rerank import CrossEncoderReranker
 from tests.rag.conftest import make_candidate
 
-pytestmark = pytest.mark.slow
+pytestmark = [
+    pytest.mark.slow,
+    pytest.mark.skipif(
+        not os.path.exists(RERANKER_MARKER),
+        reason=(
+            "the ONNX reranker model is not in this image; rebuild with "
+            "--build-arg INCLUDE_RERANKER=true to run these"
+        ),
+    ),
+]
 
 RELEVANT = (
     "The Full Stack Java programme runs for six months and the total course fee "

@@ -34,15 +34,32 @@ RUN mkdir -p "${TIKTOKEN_CACHE_DIR}" \
 
 # The ONNX cross-encoder used for reranking, baked in at build time.
 #
-# Same reasoning as the tiktoken cache above: a chat request must not depend on
-# huggingface.co being reachable, and CI must not download 90 MB per job. The
-# model is ~22 MB; fastembed caches it under this directory and finds it there at
-# runtime because FASTEMBED_CACHE_PATH points at it.
+# The ONNX cross-encoder reranker, behind a build arg.
+#
+# Day 14 measured it against a 59-question golden dataset and it did not earn its
+# latency - hit@5 identical, MRR worse, median time to first token 5506 ms against
+# 801 ms - so RERANKER=noop is the default and this model is NOT in the image
+# unless asked for. It is 88 MB of cache plus the onnxruntime it pulls in.
+#
+# The code stays, and so does this build arg, because "the reranker does not help
+# on this corpus" is a measurement that could change with a different corpus, and
+# re-measuring must not mean rewriting anything.
+#
+#   docker build --build-arg INCLUDE_RERANKER=true .
+#
+# With it false, configuring RERANKER=onnx fails fast at startup rather than
+# downloading 88 MB on a visitor's first question - see assert_reranker_config.
+ARG INCLUDE_RERANKER=false
 ENV FASTEMBED_CACHE_PATH=/opt/fastembed-cache
 ENV HF_HUB_DISABLE_TELEMETRY=1
 RUN mkdir -p "${FASTEMBED_CACHE_PATH}" \
-    && python -c "from fastembed.rerank.cross_encoder import TextCrossEncoder; \
-TextCrossEncoder(model_name='Xenova/ms-marco-MiniLM-L-6-v2').rerank('warm', ['warm the cache'])"
+    && if [ "${INCLUDE_RERANKER}" = "true" ]; then \
+         python -c "from fastembed.rerank.cross_encoder import TextCrossEncoder; \
+TextCrossEncoder(model_name='Xenova/ms-marco-MiniLM-L-6-v2').rerank('warm', ['warm the cache'])" \
+         && touch "${FASTEMBED_CACHE_PATH}/.reranker-present"; \
+       else \
+         echo "reranker model omitted (INCLUDE_RERANKER=false)"; \
+       fi
 
 COPY . .
 

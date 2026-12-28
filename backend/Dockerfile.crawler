@@ -1,17 +1,31 @@
-# The crawler worker: everything the base image has, plus a real browser.
+# The crawler worker: everything the backend has, plus a real browser.
 #
-# Chromium and its system libraries add several hundred megabytes, which is why
-# this is a SEPARATE image. The API serves requests and never renders a page, so
-# shipping a browser (and its CVE surface) in the image that faces the internet
-# would be cost without benefit.
-FROM rag-platform-api:latest AS crawler
+# A SEPARATE image because Chromium and its system libraries add several hundred
+# megabytes. The API serves requests and never renders a page, so shipping a
+# browser - and its CVE surface - in the image that faces the internet would be
+# cost without benefit.
+#
+# LAYER ORDER IS THE POINT OF THIS FILE. It used to be `FROM
+# rag-platform-api:latest`, which meant every change to the backend's Python
+# dependencies invalidated the base image id and re-downloaded Chromium: a
+# 170 MB fetch, twenty minutes on a slow connection, to add one pure-Python
+# package. Now the browser is installed BEFORE the dependency set, so the
+# expensive layer is keyed only on the playwright version and the system
+# libraries, and `uv sync` sits above it.
+FROM python:3.12-slim AS crawler
 
-# Chromium's runtime dependencies, listed explicitly.
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/opt/venv
+
+WORKDIR /app
+
+# --- layer 1: system libraries. Changes almost never. ------------------------
 #
 # `playwright install --with-deps` would normally do this, but it assumes Ubuntu
 # and asks apt for ttf-unifont and ttf-ubuntu-font-family, which do not exist on
-# the Debian base this image is built from. Naming the libraries is also honest
-# about what is being added to the image.
+# Debian. Naming the libraries is also honest about what is being added.
 RUN apt-get update && apt-get install --no-install-recommends -y \
         libnss3 libnspr4 \
         libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 \
@@ -22,10 +36,40 @@ RUN apt-get update && apt-get install --no-install-recommends -y \
         fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
-# Where Playwright keeps the browser it downloads. Set before the install so the
-# worker looks in the same place at runtime.
+# --- layer 2: Chromium. Keyed only on the playwright version. -----------------
+#
+# Installed with the system pip rather than from the project's lockfile, on
+# purpose: this layer must not depend on uv.lock, or it is invalidated by every
+# unrelated dependency bump - which is the whole bug being fixed. The browser
+# lands in PLAYWRIGHT_BROWSERS_PATH and the venv's own playwright finds it there,
+# because the download location is independent of which interpreter fetched it.
+#
+# Keep in step with the `playwright` pin in pyproject.toml.
+ARG PLAYWRIGHT_VERSION=1.49.1
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
-RUN playwright install chromium
+RUN pip install --no-cache-dir "playwright==${PLAYWRIGHT_VERSION}" \
+    && playwright install chromium \
+    && pip uninstall -y playwright
+
+# --- layer 3: the project's dependencies -------------------------------------
+COPY --from=ghcr.io/astral-sh/uv:0.5.11 /uv /uvx /usr/local/bin/
+ENV UV_HTTP_TIMEOUT=600
+COPY pyproject.toml uv.lock* ./
+RUN uv sync --frozen --no-install-project --all-groups || uv sync --no-install-project --all-groups
+
+ENV PATH="/opt/venv/bin:${PATH}"
+
+# --- layer 4: the baked caches, same as the API image -------------------------
+ENV TIKTOKEN_CACHE_DIR=/opt/tiktoken-cache
+RUN mkdir -p "${TIKTOKEN_CACHE_DIR}" \
+    && python -c "import tiktoken; tiktoken.get_encoding('cl100k_base').encode('warm the cache')"
+
+ENV HF_HUB_DISABLE_TELEMETRY=1
+
+# --- layer 5: the application --------------------------------------------------
+COPY . .
+
+RUN mkdir -p /data/uploads
 
 CMD ["celery", "-A", "app.workers.celery_app", "worker", \
      "--loglevel=info", "--concurrency=1", "--queues=crawl"]

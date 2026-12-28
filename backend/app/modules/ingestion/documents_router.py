@@ -97,10 +97,17 @@ class DocumentSummary(BaseModel):
     size_bytes: int | None
     status: str
     chunk_count: int
+    # False means "in the library but not answered from" - see the enabled
+    # column. The dashboard shows this as a "Use in answers" switch.
+    enabled: bool = True
     error_code: str | None
     error_message: str | None
     created_at: datetime
     updated_at: datetime
+
+
+class EnabledPatch(BaseModel):
+    enabled: bool
 
 
 class DocumentPage(BaseModel):
@@ -108,6 +115,10 @@ class DocumentPage(BaseModel):
     total: int
     limit: int
     offset: int
+    # Chunks the bot can actually answer from: enabled, undeleted documents only.
+    # Shown as "in your chatbot", which would be a lie if it counted documents
+    # the customer has switched off.
+    answerable_chunk_count: int = 0
 
 
 class JobSummary(BaseModel):
@@ -227,13 +238,25 @@ async def _live_document_count(db: AsyncSession) -> int:
 
 
 async def _chunk_counts(db: AsyncSession, document_ids: list[UUID]) -> dict[UUID, int]:
-    """Chunk counts for many documents in one query, to avoid an N+1 on the list."""
+    """Chunk counts for many documents in one query, to avoid an N+1 on the list.
+
+    ACTIVE INDEX VERSION ONLY. A re-index writes the new version's chunks beside
+    the old ones and flips active_index_version when it is ready - and leaves the
+    old chunks in place so flipping back is instant. Counting every version made a
+    document that had been re-indexed three times report four times its real
+    size, in a figure the dashboard presents as "pieces the chatbot can use".
+    """
     if not document_ids:
         return {}
     rows = (
         await db.execute(
             select(Chunk.document_id, func.count())
-            .where(Chunk.document_id.in_(document_ids))
+            .join(Document, Document.id == Chunk.document_id)
+            .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+            .where(
+                Chunk.document_id.in_(document_ids),
+                Chunk.index_version == KnowledgeBase.active_index_version,
+            )
             .group_by(Chunk.document_id)
         )
     ).all()
@@ -293,6 +316,7 @@ def _document_summary(
         size_bytes=int(metadata["size_bytes"]) if metadata.get("size_bytes") else None,  # type: ignore[call-overload]
         status=document.status,
         chunk_count=chunk_count,
+        enabled=document.enabled,
         error_code=str(metadata["error_code"]) if metadata.get("error_code") else None,
         error_message=str(metadata["error_message"]) if metadata.get("error_message") else None,
         created_at=document.created_at,
@@ -518,6 +542,18 @@ async def list_documents(
 
     counts = await _chunk_counts(db, [document.id for document in documents])
     source_types = await _source_types(db, [document.source_id for document in documents])
+    answerable = await db.scalar(
+        select(func.count(Chunk.id))
+        .select_from(Chunk)
+        .join(Document, Document.id == Chunk.document_id)
+        .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+        .where(
+            Document.kb_id == kb_id,
+            Document.deleted_at.is_(None),
+            Document.enabled.is_(True),
+            Chunk.index_version == KnowledgeBase.active_index_version,
+        )
+    )
     return DocumentPage(
         items=[
             _document_summary(d, counts.get(d.id, 0), source_types.get(d.source_id))
@@ -526,6 +562,7 @@ async def list_documents(
         total=total,
         limit=limit,
         offset=offset,
+        answerable_chunk_count=int(answerable or 0),
     )
 
 
@@ -559,11 +596,15 @@ async def list_document_chunks(
     Truncated text only: the full text of every chunk is the whole document, which
     is not what this endpoint is for, and the embedding is never exposed.
     """
-    await _require_document(db, document_id)
+    document = await _require_document(db, document_id)
+    knowledge_base = await _require_knowledge_base(db, document.kb_id)
+    active = knowledge_base.active_index_version
 
     total = int(
         await db.scalar(
-            select(func.count()).select_from(Chunk).where(Chunk.document_id == document_id)
+            select(func.count())
+            .select_from(Chunk)
+            .where(Chunk.document_id == document_id, Chunk.index_version == active)
         )
         or 0
     )
@@ -571,7 +612,7 @@ async def list_document_chunks(
         (
             await db.execute(
                 select(Chunk)
-                .where(Chunk.document_id == document_id)
+                .where(Chunk.document_id == document_id, Chunk.index_version == active)
                 .order_by(Chunk.ordinal)
                 .limit(limit)
                 .offset(offset)
@@ -611,6 +652,44 @@ async def get_job(job_id: UUID, db: TenantDb) -> JobSummary:
 
 
 # --- writes -----------------------------------------------------------------------
+
+
+@router.patch("/documents/{document_id}")
+async def set_document_enabled(
+    document_id: UUID,
+    payload: EnabledPatch,
+    principal: WriterPrincipal,
+) -> DocumentSummary:
+    """Turns a document on or off for answering.
+
+    Not a delete: the document, its chunks and its embeddings all stay. The next
+    retrieval simply will not see it, because `enabled` is filtered in the SQL of
+    both search arms. Re-enabling is instant and costs nothing - no re-embedding,
+    no re-crawl.
+    """
+    assert principal.tenant_id is not None
+    async with tenant_session(principal.tenant_id, principal.user_id) as session:
+        document = await session.scalar(
+            select(Document).where(Document.id == document_id, Document.deleted_at.is_(None))
+        )
+        if document is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+        document.enabled = payload.enabled
+        await session.flush()
+
+        counts = await _chunk_counts(session, [document.id])
+        source_types = await _source_types(session, [document.source_id])
+        summary = _document_summary(
+            document, counts.get(document.id, 0), source_types.get(document.source_id)
+        )
+
+    logger.info(
+        "document_enabled_changed",
+        tenant_id=str(principal.tenant_id),
+        document_id=str(document_id),
+        enabled=payload.enabled,
+    )
+    return summary
 
 
 @router.delete("/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -424,3 +424,17 @@ def get_embedder() -> Embedder:
     if settings.embedder.strip().lower() == "fake":
         return FakeEmbedder(dimension=settings.embedding_dimension)
     return LiteLLMEmbedder()
+
+
+def embedding_cost_inr(tokens: int) -> float:
+    """Rupees for `tokens` embedding tokens, from the configured price.
+
+    Returns exactly 0.0 when EMBEDDING_PRICE_INR_PER_1M is unset, rather than
+    guessing - a wrong number in a cost column is worse than a visible zero. Kept
+    here rather than in the pipeline because ingestion and evaluation both need
+    it and two copies of a price calculation drift.
+    """
+    price = get_settings().embedding_price_inr_per_1m
+    if not price or tokens <= 0:
+        return 0.0
+    return round(tokens * price / 1_000_000, 6)

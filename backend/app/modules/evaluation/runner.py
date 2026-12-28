@@ -50,7 +50,8 @@ from app.modules.generation.pipeline import (
     answer_question,
 )
 from app.modules.generation.snapshot import RuntimeFacts, config_snapshot
-from app.modules.ingestion.embedding import Embedder
+from app.modules.ingestion.chunking import count_tokens
+from app.modules.ingestion.embedding import Embedder, embedding_cost_inr
 from app.modules.retrieval.hybrid import Candidate
 from app.modules.retrieval.rerank import Reranker
 
@@ -226,7 +227,14 @@ async def evaluate_item(
 
     from app.modules.generation.pipeline import _cost_inr
 
-    outcome.cost_inr = _cost_inr(outcome.tokens_in, outcome.tokens_out)
+    # Chat tokens plus the query embedding. A cached embedding costs nothing, and
+    # `capture.embed_cache_hit` says which - so a second run over the same dataset
+    # is honestly cheaper rather than merely looking cheaper.
+    embed_tokens = 0 if capture.embed_cache_hit else count_tokens(item.question)
+    outcome.cost_inr = _cost_inr(outcome.tokens_in, outcome.tokens_out) + Decimal(
+        str(embedding_cost_inr(embed_tokens))
+    )
+    metrics["embedding_tokens"] = embed_tokens
 
     # Traced under the run's tag, after the answer is scored.
     trace.metadata["eval_item_id"] = str(item.id)

@@ -208,7 +208,12 @@ async def _latest_job_for_source(
 
 
 async def _require_source(db: AsyncSession, source_id: UUID) -> Source:
-    source = await db.scalar(select(Source).where(Source.id == source_id))
+    """The source, or 404. A soft-deleted one is gone as far as the API cares -
+    recrawling or re-reading something the customer deleted would be worse than
+    a 404."""
+    source = await db.scalar(
+        select(Source).where(Source.id == source_id, Source.deleted_at.is_(None))
+    )
     if source is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found.")
     return source
@@ -363,7 +368,13 @@ async def list_sources(kb_id: UUID, db: TenantDb) -> list[SourceSummary]:
         )
 
     sources = (
-        (await db.execute(select(Source).where(Source.kb_id == kb_id).order_by(Source.created_at)))
+        (
+            await db.execute(
+                select(Source)
+                .where(Source.kb_id == kb_id, Source.deleted_at.is_(None))
+                .order_by(Source.created_at)
+            )
+        )
         .scalars()
         .all()
     )
@@ -570,7 +581,15 @@ async def delete_source(source_id: UUID, principal: WriterPrincipal) -> None:
                 .where(Document.id.in_(document_ids))
                 .values(status="deleted", deleted_at=datetime.now(UTC))
             )
-        await session.execute(update(Source).where(Source.id == source_id).values(status="failed"))
+        # Soft-deleted, NOT 'failed'. Marking it failed was a real bug: 'failed'
+        # means "the crawl broke", so a website the customer deliberately removed
+        # came back in the dashboard as an error they could not clear, and it
+        # stayed in every source list forever.
+        await session.execute(
+            update(Source)
+            .where(Source.id == source_id)
+            .values(status="deleted", deleted_at=datetime.now(UTC))
+        )
 
     from app.workers.tasks.crawl import delete_source_content
 

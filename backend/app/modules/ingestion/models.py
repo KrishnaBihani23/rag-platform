@@ -46,6 +46,7 @@ class Source(UUIDPKMixin, TimestampMixin, Base):
     crawl_config: Mapped[dict[str, object] | None] = mapped_column(JSONB)
     status: Mapped[str]
     last_synced_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
 
 
 class IngestionJob(UUIDPKMixin, TimestampMixin, Base):
@@ -100,6 +101,12 @@ class Document(UUIDPKMixin, TimestampMixin, Base):
     metadata_: Mapped[dict[str, object]] = mapped_column("metadata", JSONB)
     status: Mapped[str]
     version: Mapped[int]
+    # The stale-content switch. False takes the document out of retrieval, out of
+    # eval dataset generation and out of the "in your chatbot" count, without
+    # deleting it - an institute keeps last year's fee circular, it just must not
+    # be answered from. default= rather than server_default so the ORM omits the
+    # column instead of sending NULL into a NOT NULL column.
+    enabled: Mapped[bool] = mapped_column(default=True)
     deleted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
 
 

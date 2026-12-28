@@ -19,6 +19,11 @@ DEFENCE IN DEPTH: every query filters on tenant_id, kb_id and index_version in
 the SQL itself, even though RLS already guarantees the tenant. If a future caller
 ever reaches this with the wrong context set - or with none - the query returns
 nothing rather than another tenant's chunks.
+
+`d.enabled` is filtered here for the same reason rather than in application code:
+a document a customer has switched off is usually one that is WRONG now - last
+year's fees - and the failure mode of forgetting the filter is confidently
+quoting a superseded number. Better to return nothing.
 """
 
 from __future__ import annotations
@@ -123,6 +128,7 @@ _DENSE_SQL = text(
       AND c.index_version = :index_version
       AND c.embedding IS NOT NULL
       AND d.deleted_at IS NULL
+      AND d.enabled
       AND NOT (c.flags @> ARRAY[:injection_flag]::text[])
     ORDER BY c.embedding <=> CAST(:query_vector AS vector)
     LIMIT :limit
@@ -155,6 +161,7 @@ _KEYWORD_SQL_TEMPLATE = """
       AND c.kb_id = :kb_id
       AND c.index_version = :index_version
       AND d.deleted_at IS NULL
+      AND d.enabled
       AND NOT (c.flags @> ARRAY[:injection_flag]::text[])
       AND c.tsv @@ websearch_to_tsquery('simple', :query)
     ORDER BY ts_rank_cd(c.tsv, websearch_to_tsquery('simple', :query)) DESC
