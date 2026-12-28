@@ -38,6 +38,8 @@ APP_DATABASE_URL = os.environ.get("DATABASE_URL", "")
 
 _TABLES = (
     # Children before parents: these are truncated in order.
+    "leads",
+    "widget_session_events",
     "eval_results",
     "eval_runs",
     "eval_items",
@@ -141,7 +143,7 @@ async def _isolated_redis(
     try:
         yield
     finally:
-        for pattern in ("ratelimit:*", "qemb:*"):
+        for pattern in ("ratelimit:*", "qemb:*", "w:*"):
             keys = await client.keys(pattern)
             if keys:
                 await client.delete(*keys)

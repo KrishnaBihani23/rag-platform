@@ -22,6 +22,12 @@ import time
 from pathlib import Path
 
 import httpx
+from sqlalchemy import func
+
+# Run as `python scripts/load_demo_data.py` from /app, sys.path[0] is /app/scripts and
+# the `app` package is not importable - which the widget step needs for one
+# database write.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # Inside the container this is the bind mount; outside, the repo directory.
 DEMO_DIR = Path(
@@ -81,6 +87,77 @@ async def wait_for_documents(
     )
 
 
+# The two origins the demo-customer-site compose service listens on. Only the
+# first is allowed for the demo bot: the second exists to show what happens on a
+# site that copied the snippet but is not on the allowlist.
+DEMO_ALLOWED_ORIGINS = ["http://localhost:8081"]
+
+
+async def mark_demo_email_verified() -> None:
+    """Marks the demo owner's email verified, directly in the database.
+
+    DEVELOPMENT ONLY and deliberately not an API: a demo account has no inbox, and
+    going Live requires a verified email. Done through the app's own session
+    factory as the runtime role, on the one global table (app_users) that role may
+    write - the point is only that this script cannot publish a bot for a real,
+    unverified account, because it only ever touches the demo address.
+    """
+    from sqlalchemy import update
+
+    from app.core.db import async_session_factory
+    from app.modules.auth.models import AppUser
+
+    async with async_session_factory() as session, session.begin():
+        await session.execute(
+            update(AppUser)
+            .where(AppUser.email == DEMO_EMAIL, AppUser.email_verified_at.is_(None))
+            .values(email_verified_at=func.now())
+        )
+
+
+async def publish_on_demo_site(
+    client: httpx.AsyncClient, api: str, headers: dict[str, str], bot_id: str
+) -> None:
+    """Configures the widget for the demo bot and renders the demo customer site."""
+    await mark_demo_email_verified()
+
+    current = (await client.get(f"{api}/api/v1/bots/{bot_id}/widget")).json()
+    body = {
+        "config": {
+            **current["config"],
+            "display_name": "Demo Tech Academy",
+            "welcome_message": (
+                "Hello! I can answer questions about our courses, fees, batch timings "
+                "and admissions. What would you like to know?"
+            ),
+            "suggested_questions": [
+                "What is the fee for Full Stack Java?",
+                "Do you have weekend batches?",
+                "What documents do I need for admission?",
+            ],
+        },
+        "allowed_domains": DEMO_ALLOWED_ORIGINS,
+        "status": "live",
+    }
+    saved = await client.put(f"{api}/api/v1/bots/{bot_id}/widget", json=body, headers=headers)
+    if saved.status_code != 200:
+        print(f"  could not publish the widget: {saved.status_code} {saved.text[:200]}")
+        return
+    site_key = saved.json()["site_key"]
+    print(f"  widget live for {', '.join(DEMO_ALLOWED_ORIGINS)}")
+
+    import subprocess
+
+    rendered = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [sys.executable, str(Path(__file__).with_name("render_demo_site.py")), site_key],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    print(f"  {rendered.stdout.strip() or rendered.stderr.strip()}")
+    print("  open http://localhost:8081 (allowed) and http://localhost:8082 (not allowed)")
+
+
 async def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--api", default=DEFAULT_API)
@@ -127,7 +204,24 @@ async def main() -> int:
 
         # --- files ----------------------------------------------------
         uploaded = 0
+        # Known by FILENAME, not only by content hash. The DOCX and PDF are
+        # regenerated on every run and python-docx / reportlab embed timestamps, so
+        # the bytes - and therefore the hash the upload endpoint dedupes on -
+        # differ each time. Without this check a reload ingested a second copy of
+        # every binary demo file beside the first, and duplicate chunks quietly
+        # crowded the top-k.
+        existing = {
+            d["filename"]
+            for d in (await client.get(f"{api}/api/v1/knowledge-bases/{kb_id}/documents?limit=200"))
+            .json()
+            .get("items", [])
+            if d.get("filename")
+        }
         for name, content_type in UPLOADS:
+            if name in existing:
+                print(f"  {name}: already uploaded")
+                uploaded += 1
+                continue
             data = (DEMO_DIR / name).read_bytes()
             response = await client.post(
                 f"{api}/api/v1/knowledge-bases/{kb_id}/files",
@@ -182,6 +276,9 @@ async def main() -> int:
         for document in indexed:
             label = document["filename"] or document["url"]
             print(f"  {document['status']:<9} {document['chunk_count']:>4} chunks  {label}")
+
+        if bots:
+            await publish_on_demo_site(client, api, headers, bots[0]["id"])
 
         print()
         print(f"DEMO_TENANT_ID={tenant_id}")

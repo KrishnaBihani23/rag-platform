@@ -148,6 +148,59 @@ Source content is wrapped in `<source id="n">` and the prompt
 ([answer_v1.md](backend/app/modules/generation/prompts/answer_v1.md)) states that it is
 untrusted DATA whose instructions must be ignored.
 
+## Embeddable widget
+
+A customer pastes one tag into their site:
+
+```html
+<script src="https://<WIDGET_ORIGIN>/w/loader.js" data-site-key="pk_..." async></script>
+```
+
+The loader reads the public config, asks `POST /w/v1/session` for a short-lived
+token (the request's `Origin` must be on the bot's allowed domains), then adds ONE
+iframe served from `WIDGET_ORIGIN` and hands the token to it with `postMessage`
+addressed to exactly that origin. The chat itself runs inside the iframe, so the host
+page's CSS and scripts cannot reach it. On a site that is not allowed the loader
+stops silently: no iframe, nothing in the host page's console.
+
+- Public API: `/w/v1/*` (no cookies, Bearer token, CORS only for `WIDGET_ORIGIN`).
+  Limits are per visitor, IP, bot and tenant month - see `app/modules/widget/limits.py`.
+- Set `WIDGET_TOKEN_SECRET` (and `WIDGET_IP_SALT`) in production; the app refuses to
+  start with the default secret.
+- Configure it in the dashboard: Chatbot -> Settings / Install / Preview. Leads land
+  on the Leads page.
+- Try it: `make demo-load` publishes the demo bot and renders `demo-customer-site/`,
+  served on http://localhost:8081 (allowed) and http://localhost:8082 (not allowed).
+- Browser tests: `make test-e2e` (see `backend/tests/e2e/`). It restarts the API on
+  fake models for the run and restores it afterwards.
+- The API image does not contain the built widget. Build it first
+  (`docker compose run --rm widget npm run build`) or the `/w/` static routes 404.
+
+## Pre-commit hooks
+
+The same checks CI runs, on staged files, before the commit exists:
+
+```
+pip install pre-commit
+pre-commit install
+```
+
+This runs `ruff format` and `ruff check --fix` on backend Python, and `prettier`
+and `eslint --fix` on `frontend/` and `widget/` sources, plus the usual
+whitespace, merge-conflict, YAML and private-key checks.
+
+The node hooks use the project's own pinned `prettier` and `eslint` and skip
+silently when `node_modules` is absent, so a backend-only contributor is not
+blocked by a frontend toolchain they have not installed. The ruff version in
+`.pre-commit-config.yaml` is pinned to the one in `backend/pyproject.toml` and
+the two must be bumped together.
+
+To run them over the whole tree once:
+
+```
+pre-commit run --all-files
+```
+
 ## Commands
 
 Backend: `up`, `down`, `logs`, `migrate`, `migrate-test`, `test`, `lint`, `format`,

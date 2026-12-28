@@ -46,6 +46,7 @@ services:
       # The demo knowledge base, loaded through the real APIs by
       # scripts/load_demo_data.py.
       - ./demo-data:/demo-data
+      - ./demo-customer-site:/demo-customer-site
       # Shared with the worker: the API writes the original file, the worker reads
       # it. A bind mount would put uploads in the repo, so this is a named volume.
       - uploads:/data/uploads
@@ -154,6 +155,43 @@ services:
     volumes:
       - ./demo-data/site:/site:ro
 
+  # Builds the widget and its loader into backend/static/widget, which the API
+  # serves under /w/. A tool rather than a long-running service, so it is behind
+  # a profile and `docker compose up` does not start it:
+  #
+  #   docker compose run --rm widget                # install + build
+  #   docker compose run --rm widget npm test       # unit tests
+  #
+  # Mounted at /widget with the output directory at /backend/static, so the
+  # relative ../backend/static path in vite.config.ts resolves identically here
+  # and on a host with Node.
+  widget:
+    image: node:22-alpine
+    working_dir: /widget
+    profiles: ["tools"]
+    command: sh -c "npm install --no-audit --no-fund && npm run build && npm run size"
+    volumes:
+      - ./widget:/widget
+      - widget_node_modules:/widget/node_modules
+      - ./backend/static:/backend/static
+
+  # A stand-in for a CUSTOMER's website. A different origin from both the
+  # dashboard (:5173) and the API (:8000), because that is the whole situation the
+  # widget exists for: someone else's page embedding our script.
+  #
+  #   :8081  an origin the demo bot allows      -> the chat appears
+  #   :8082  an origin it does NOT allow        -> the session is refused and the
+  #                                                host page sees nothing at all
+  demo-customer-site:
+    image: python:3.12-slim
+    working_dir: /site
+    command: sh -c "python -m http.server 8082 --directory /site & exec python -m http.server 8081 --directory /site"
+    ports:
+      - "8081:8081"
+      - "8082:8082"
+    volumes:
+      - ./demo-customer-site:/site:ro
+
   # Vite dev server. The browser only ever talks to this origin; /api is proxied
   # to the api service (see frontend/vite.config.ts), so session cookies are
   # same-origin in development and need no CORS or SameSite=None handling.
@@ -175,4 +213,5 @@ volumes:
   postgres_data:
   redis_data:
   frontend_node_modules:
+  widget_node_modules:
   uploads:

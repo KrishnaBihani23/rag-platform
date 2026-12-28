@@ -76,6 +76,10 @@ class Message(UUIDPKMixin, TimestampMixin, Base):
     embed_cache_hit: Mapped[bool | None]
     langfuse_trace_id: Mapped[str | None]
     feedback: Mapped[str | None]
+    # A visitor's own words about why an answer was unhelpful. Stored here, in
+    # the tenant-isolated database, and never logged.
+    feedback_comment: Mapped[str | None]
+    feedback_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     # The knobs that produced this answer, so it can be re-judged later against a
     # config that has since changed. See generation.snapshot.config_snapshot.
     # default= (not server_default) so the ORM omits the column rather than

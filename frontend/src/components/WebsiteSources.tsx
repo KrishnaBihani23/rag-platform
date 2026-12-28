@@ -62,8 +62,8 @@ export function AddWebsiteCard({
           Add a website
         </CardTitle>
         <CardDescription>
-          We read the pages of your website and use them to answer questions. We follow
-          robots.txt and never sign in anywhere.
+          We read the pages of your website and use them to answer questions. We follow robots.txt
+          and never sign in anywhere.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -278,9 +278,7 @@ function PagesDrawer({
         </div>
 
         <div className="flex-1 overflow-y-auto">
-          {pages.isPending && (
-            <p className="p-4 text-sm text-muted-foreground">Loading pages...</p>
-          )}
+          {pages.isPending && <p className="p-4 text-sm text-muted-foreground">Loading pages...</p>}
           {pages.data?.items.length === 0 && (
             <p className="p-4 text-sm text-muted-foreground">No pages with this status.</p>
           )}
@@ -456,7 +454,11 @@ export function WebsiteList({
               removed from your chatbot straight away. You can add it again later.
             </p>
             <div className="mt-6 flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setRemoving(null)} disabled={remove.isPending}>
+              <Button
+                variant="outline"
+                onClick={() => setRemoving(null)}
+                disabled={remove.isPending}
+              >
                 Cancel
               </Button>
               <Button

@@ -111,7 +111,8 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   const error = parseErrorBody(response.status, parsed);
 
   const shouldRedirect =
-    redirectOn401 ?? (response.status === 401 && !NO_REDIRECT_PATHS.some((p) => path.startsWith(p)));
+    redirectOn401 ??
+    (response.status === 401 && !NO_REDIRECT_PATHS.some((p) => path.startsWith(p)));
   if (response.status === 401 && shouldRedirect && typeof window !== 'undefined') {
     window.location.assign(LOGIN_PATH);
   }
@@ -260,6 +261,12 @@ export interface WebsiteRequest {
   include_subdomains?: boolean;
 }
 
+/** The documents page, which carries one extra total the generic Page does not. */
+export interface DocumentPage extends Page<DocumentSummary> {
+  /** Chunks the bot can answer from: enabled, undeleted documents only. */
+  answerable_chunk_count: number;
+}
+
 export interface DocumentSummary {
   id: string;
   filename: string | null;
@@ -270,6 +277,8 @@ export interface DocumentSummary {
   size_bytes: number | null;
   status: DocumentStatus;
   chunk_count: number;
+  /** False means "in the library but not answered from" - the stale-content switch. */
+  enabled: boolean;
   error_code: string | null;
   error_message: string | null;
   created_at: string;
@@ -306,6 +315,80 @@ export interface UploadAccepted {
   kind: string;
   size_bytes: number;
   status: string;
+}
+
+// --- widget -----------------------------------------------------------------
+
+export type LeadField = 'name' | 'phone' | 'email' | 'course_interest';
+
+export interface WidgetLeadForm {
+  enabled: boolean;
+  fields: LeadField[];
+  /** Empty means "use the default wording". */
+  consent_text: string;
+}
+
+/** The part of a bot's configuration the Settings tab edits. */
+export interface WidgetConfigValues {
+  display_name: string;
+  logo_url: string | null;
+  primary_colour: string;
+  position: 'bottom-right' | 'bottom-left';
+  welcome_message: string;
+  launcher_label: string;
+  suggested_questions: string[];
+  lead_form: WidgetLeadForm;
+  contact_phone: string | null;
+}
+
+export interface WidgetSettingsBody {
+  config: WidgetConfigValues;
+  allowed_domains: string[];
+  status: 'draft' | 'live';
+}
+
+export interface WidgetSettings extends WidgetSettingsBody {
+  bot_id: string;
+  site_key: string;
+  institute_name: string;
+  /** The exact <script> tag to paste, with this bot's key and the widget's origin. */
+  snippet: string;
+  /** Where assets such as the logo are served from. */
+  widget_origin: string;
+  default_consent_text: string;
+}
+
+export interface InstallEntry {
+  origin: string;
+  last_seen_at: string | null;
+}
+
+export interface PreviewToken {
+  token: string;
+  expires_at: string;
+  visitor_id: string;
+  api_base: string;
+  widget_origin: string;
+  site_key: string;
+}
+
+export interface Lead {
+  id: string;
+  name: string;
+  /** Masked for the viewer role. */
+  phone: string;
+  email: string | null;
+  course_interest: string | null;
+  page_url: string | null;
+  question_before: string | null;
+  created_at: string;
+}
+
+export interface LeadPage {
+  items: Lead[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 // --- evaluation ---------------------------------------------------------------
@@ -558,9 +641,14 @@ export const api = {
     if (params.limit !== undefined) query.set('limit', String(params.limit));
     if (params.offset !== undefined) query.set('offset', String(params.offset));
     const suffix = query.toString() ? `?${query}` : '';
-    return apiRequest<Page<DocumentSummary>>(`/knowledge-bases/${kbId}/documents${suffix}`);
+    return apiRequest<DocumentPage>(`/knowledge-bases/${kbId}/documents${suffix}`);
   },
   document: (documentId: string) => apiRequest<DocumentDetail>(`/documents/${documentId}`),
+  setDocumentEnabled: (documentId: string, enabled: boolean) =>
+    apiRequest<DocumentSummary>(`/documents/${documentId}`, {
+      method: 'PATCH',
+      body: { enabled },
+    }),
   documentChunks: (documentId: string, limit = 50, offset = 0) =>
     apiRequest<Page<ChunkPreview>>(
       `/documents/${documentId}/chunks?limit=${limit}&offset=${offset}`,
@@ -590,8 +678,7 @@ export const api = {
   },
   recrawl: (sourceId: string) =>
     apiRequest<CrawlAccepted>(`/sources/${sourceId}/recrawl`, { method: 'POST' }),
-  cancelJob: (jobId: string) =>
-    apiRequest<JobSummary>(`/jobs/${jobId}/cancel`, { method: 'POST' }),
+  cancelJob: (jobId: string) => apiRequest<JobSummary>(`/jobs/${jobId}/cancel`, { method: 'POST' }),
   deleteSource: (sourceId: string) =>
     apiRequest<void>(`/sources/${sourceId}`, { method: 'DELETE' }),
 
@@ -606,16 +693,32 @@ export const api = {
       body: { query },
     }),
 
+  // --- widget ---
+  widgetSettings: (botId: string) => apiRequest<WidgetSettings>(`/bots/${botId}/widget`),
+  saveWidgetSettings: (botId: string, body: WidgetSettingsBody) =>
+    apiRequest<WidgetSettings>(`/bots/${botId}/widget`, { method: 'PUT', body }),
+  uploadWidgetLogo: (botId: string, file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return apiRequest<{ logo_url: string }>(`/bots/${botId}/widget/logo`, {
+      method: 'POST',
+      formData: form,
+    });
+  },
+  widgetInstall: (botId: string) => apiRequest<InstallEntry[]>(`/bots/${botId}/widget/install`),
+  widgetPreviewToken: (botId: string) =>
+    apiRequest<PreviewToken>(`/bots/${botId}/widget/preview-token`, { method: 'POST' }),
+  leads: (limit = 50, offset = 0) => apiRequest<LeadPage>(`/leads?limit=${limit}&offset=${offset}`),
+
   // --- evaluation (owner/admin) ---
   evalDatasets: (kbId: string) =>
     apiRequest<EvalDataset[]>(`/knowledge-bases/${kbId}/eval/datasets`),
   generateEvalDataset: (kbId: string, body: { n_answerable: number; n_unanswerable: number }) =>
-    apiRequest<{ id: string; status: string }>(
-      `/knowledge-bases/${kbId}/eval/datasets/generate`,
-      { method: 'POST', body },
-    ),
-  evalItems: (datasetId: string) =>
-    apiRequest<EvalItem[]>(`/eval/datasets/${datasetId}/items`),
+    apiRequest<{ id: string; status: string }>(`/knowledge-bases/${kbId}/eval/datasets/generate`, {
+      method: 'POST',
+      body,
+    }),
+  evalItems: (datasetId: string) => apiRequest<EvalItem[]>(`/eval/datasets/${datasetId}/items`),
   updateEvalItem: (itemId: string, body: Partial<EvalItemPatch>) =>
     apiRequest<EvalItem>(`/eval/items/${itemId}`, { method: 'PATCH', body }),
   createEvalItem: (datasetId: string, body: EvalItemCreate) =>

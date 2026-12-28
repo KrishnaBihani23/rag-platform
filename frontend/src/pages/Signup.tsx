@@ -27,7 +27,8 @@ function validate(values: {
 }): FieldErrors {
   const errors: FieldErrors = {};
   if (!values.full_name.trim()) errors.full_name = 'Please enter your name.';
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(values.email)) errors.email = 'Enter a valid email address.';
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(values.email))
+    errors.email = 'Enter a valid email address.';
   if (values.password.length < MIN_PASSWORD_LENGTH) {
     errors.password = `Use at least ${MIN_PASSWORD_LENGTH} characters.`;
   }

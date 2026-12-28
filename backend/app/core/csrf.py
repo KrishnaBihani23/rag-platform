@@ -31,6 +31,7 @@ cookie, not a blanket rule.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
+from typing import Any, cast
 
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -77,3 +78,37 @@ class OriginCheckMiddleware(BaseHTTPMiddleware):
                     headers={"X-Request-ID": request_id},
                 )
         return await call_next(request)
+
+
+class ScopedCORSMiddleware:
+    """Applies Starlette's CORS handling to some paths and not others.
+
+    Starlette's CORSMiddleware is all-or-nothing per app, and that is wrong here
+    for one concrete reason: it answers preflights ITSELF, returning 400 for an
+    origin not in its allowlist. The dashboard's allowlist is a single origin, so
+    with it mounted app-wide every widget preflight from a customer's website
+    would be rejected by the middleware before the widget's own handler - which
+    knows that bot's allowed origins - ever ran.
+
+    So the dashboard's credentialed CORS stays scoped to the dashboard's API, and
+    /w/ does its own per-endpoint CORS, where the allowlist depends on which bot
+    is being asked for.
+    """
+
+    def __init__(
+        self,
+        app: Callable[..., object],
+        prefixes: Sequence[str] = COOKIE_AUTH_PREFIXES,
+        **cors_options: object,
+    ) -> None:
+        from starlette.middleware.cors import CORSMiddleware
+
+        self._app = app
+        self._prefixes = tuple(prefixes)
+        self._wrapped = CORSMiddleware(app, **cors_options)  # type: ignore[arg-type]
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http" or not scope.get("path", "").startswith(self._prefixes):
+            await cast("Any", self._app)(scope, receive, send)
+            return
+        await self._wrapped(scope, receive, send)

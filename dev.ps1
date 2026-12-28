@@ -9,7 +9,7 @@
 param(
     [Parameter(Position = 0, Mandatory = $true)]
     [ValidateSet("up", "down", "logs", "migrate", "migrate-test", "test", "lint", "format",
-        "shell-db", "reset-db", "build-crawler", "test-browser", "demo-load",
+        "shell-db", "reset-db", "build-crawler", "test-browser", "test-e2e", "demo-load",
         "fe-install", "fe-dev", "fe-test", "fe-build", "eval-gate", "eval-baseline")]
     [string]$Target,
 
@@ -81,6 +81,18 @@ function Invoke-TestBrowser {
         --entrypoint "" worker-crawl pytest tests/crawler/test_browser.py -m slow -v
 }
 
+# Widget end-to-end tests: a real browser against the running stack. The API is
+# recreated on fake models for the run and restored afterwards.
+function Invoke-TestE2e {
+    Invoke-BuildCrawler
+    docker compose up -d demo-site demo-customer-site frontend
+    docker compose -f docker-compose.yml -f docker-compose.e2e.yml up -d --force-recreate api
+    docker compose run --rm --no-deps --entrypoint "" worker-crawl pytest tests/e2e -m e2e -v
+    $status = $LASTEXITCODE
+    docker compose up -d --force-recreate api
+    exit $status
+}
+
 # Builds the demo DOCX/PDF and loads the demo knowledge base through the real APIs.
 function Invoke-DemoLoad {
     docker compose up -d demo-site
@@ -145,6 +157,7 @@ switch ($Target) {
     "reset-db"     { Invoke-ResetDb }
     "build-crawler" { Invoke-BuildCrawler }
     "test-browser" { Invoke-TestBrowser }
+    "test-e2e"     { Invoke-TestE2e }
     "demo-load"    { Invoke-DemoLoad }
     "fe-install"   { Invoke-FeInstall }
     "fe-dev"       { Invoke-FeDev }

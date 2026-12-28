@@ -7,18 +7,22 @@ from contextlib import asynccontextmanager
 
 import structlog
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 
 # Registers every ORM model so Base.metadata is complete; see app/models.py.
 # Aliased because a bare `import app.models` would bind the name `app` here and
 # shadow this module's own `app = create_app()`.
 from app import models as _models  # noqa: F401
 from app.api.v1.router import api_v1_router
-from app.core.config import assert_crawler_config, get_settings
-from app.core.csrf import OriginCheckMiddleware
+from app.core.config import assert_crawler_config, assert_reranker_config, get_settings
+from app.core.csrf import OriginCheckMiddleware, ScopedCORSMiddleware
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestIDMiddleware
+from app.modules.widget.cors import WidgetErrorCORS
+from app.modules.widget.dashboard import assets_router as widget_assets_router
+from app.modules.widget.frame import router as widget_frame_router
+from app.modules.widget.router import router as widget_router
+from app.modules.widget.tokens import assert_widget_secret
 
 logger = structlog.get_logger(__name__)
 
@@ -77,6 +81,11 @@ def create_app() -> FastAPI:
     # Refuses to start with the SSRF guard disabled outside a test environment.
     # At boot, loudly, rather than at request time, quietly.
     assert_crawler_config(settings)
+    # And refuses a reranker whose model is not in the image, rather than
+    # discovering that on a visitor's first question.
+    assert_reranker_config(settings)
+    # And a real signing secret for the public widget's tokens.
+    assert_widget_secret(settings)
 
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
 
@@ -86,17 +95,27 @@ def create_app() -> FastAPI:
     app.add_middleware(OriginCheckMiddleware, allowed_origin=settings.dashboard_origin)
     # Credentialed CORS cannot use a wildcard, and the dashboard is the only
     # browser client, so it is the entire allowlist.
+    # SCOPED to /api/v1. Starlette's CORSMiddleware answers preflights itself
+    # and returns 400 for an origin outside its allowlist, so mounted app-wide it
+    # would reject every widget preflight from a customer's website before the
+    # widget's own handler - which knows that bot's allowed origins - could run.
     app.add_middleware(
-        CORSMiddleware,
+        ScopedCORSMiddleware,
         allow_origins=[settings.dashboard_origin],
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(WidgetErrorCORS)
     app.add_middleware(RequestIDMiddleware)
 
     register_exception_handlers(app)
     app.include_router(api_v1_router, prefix="/api/v1")
+    # The public widget. No cookies, no CSRF (scoped out above), its own
+    # per-endpoint CORS.
+    app.include_router(widget_router)
+    app.include_router(widget_frame_router)
+    app.include_router(widget_assets_router)
 
     return app
 

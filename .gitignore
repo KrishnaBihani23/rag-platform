@@ -47,3 +47,9 @@ demo-data/fee-structure.pdf
 demo-data/experiments.json
 demo-data/judge-calibration.csv
 demo-data/.reindex-state.json
+
+# Rendered with a per-tenant site key; the template is what is committed.
+demo-customer-site/index.html
+
+# The built widget. Produced by `npm run build` in widget/, never committed.
+backend/static/

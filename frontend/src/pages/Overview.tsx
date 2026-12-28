@@ -23,9 +23,7 @@ export function OverviewPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">
-          {tenant.data?.name ?? 'Overview'}
-        </h1>
+        <h1 className="text-2xl font-semibold tracking-tight">{tenant.data?.name ?? 'Overview'}</h1>
         <p className="text-sm text-muted-foreground">
           {tenant.isPending ? 'Loading your institute...' : "Here's where your assistant stands."}
         </p>

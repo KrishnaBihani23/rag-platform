@@ -33,6 +33,7 @@ from app.modules.ingestion.models import (
     Source,
 )
 from app.modules.tenants.models import Bot, Membership, Tenant
+from app.modules.widget.models import Lead, WidgetSessionEvent
 
 __all__ = [
     "AppUser",
@@ -48,6 +49,7 @@ __all__ = [
     "EvalRun",
     "IngestionJob",
     "KnowledgeBase",
+    "Lead",
     "Message",
     "MessageSource",
     "Membership",
@@ -55,5 +57,6 @@ __all__ = [
     "Source",
     "Subscription",
     "Tenant",
+    "WidgetSessionEvent",
     "UserSession",
 ]

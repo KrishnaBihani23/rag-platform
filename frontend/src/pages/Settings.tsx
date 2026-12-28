@@ -133,9 +133,9 @@ function ItemsTable({ datasetId }: { datasetId: string }) {
       {unapproved > 0 && (
         <p className="mb-2 flex items-center gap-1.5 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-900">
           <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-          {unapproved} question{unapproved === 1 ? '' : 's'} need review. Generated
-          “unanswerable” questions are guesses about what your documents leave out — approve
-          only the ones that are genuinely unanswerable.
+          {unapproved} question{unapproved === 1 ? '' : 's'} need review. Generated “unanswerable”
+          questions are guesses about what your documents leave out — approve only the ones that are
+          genuinely unanswerable.
         </p>
       )}
 
@@ -274,12 +274,21 @@ function ItemsTable({ datasetId }: { datasetId: string }) {
 /** The metrics that answer "is the bot good?", as plain numbers. */
 function RunMetrics({ run }: { run: EvalRun }) {
   const rows: [string, string][] = [
-    ['Found the right source (top 5, after reranking)', formatMetric(metric(run.metrics, 'reranked.hit@5'))],
-    ['Found the right source (top 5, before reranking)', formatMetric(metric(run.metrics, 'fused.hit@5'))],
+    [
+      'Found the right source (top 5, after reranking)',
+      formatMetric(metric(run.metrics, 'reranked.hit@5')),
+    ],
+    [
+      'Found the right source (top 5, before reranking)',
+      formatMetric(metric(run.metrics, 'fused.hit@5')),
+    ],
     ['Found it first', formatMetric(metric(run.metrics, 'reranked.hit@1'))],
     ['Ranking quality (MRR@10)', formatMetric(metric(run.metrics, 'reranked.mrr@10'))],
     ['Grounded in its sources (faithfulness)', formatMetric(metric(run.metrics, 'faithfulness'))],
-    ['Answered the question asked (relevancy)', formatMetric(metric(run.metrics, 'answer_relevancy'))],
+    [
+      'Answered the question asked (relevancy)',
+      formatMetric(metric(run.metrics, 'answer_relevancy')),
+    ],
     ['Useful context (precision)', formatMetric(metric(run.metrics, 'context_precision'))],
     ['Enough context (recall)', formatMetric(metric(run.metrics, 'context_recall'))],
     ['Answered when it could', formatMetric(metric(run.metrics, 'answered'))],
@@ -309,7 +318,9 @@ function RunMetrics({ run }: { run: EvalRun }) {
         <span>first word p50 {formatMs(latency(run, 'first_token_ms_p50'))}</span>
         <span>p95 {formatMs(latency(run, 'first_token_ms_p95'))}</span>
         <span>₹{run.cost_inr.toFixed(4)}</span>
-        {itemCounts.errors ? <span className="text-red-700">{itemCounts.errors} errors</span> : null}
+        {itemCounts.errors ? (
+          <span className="text-red-700">{itemCounts.errors} errors</span>
+        ) : null}
       </div>
     </div>
   );
@@ -343,13 +354,15 @@ function WorstAnswers({ results }: { results: EvalResultRow[] }) {
     return { row, severity, reasons };
   });
 
-  const worst = scored.filter((entry) => entry.severity > 0).sort((a, b) => b.severity - a.severity);
+  const worst = scored
+    .filter((entry) => entry.severity > 0)
+    .sort((a, b) => b.severity - a.severity);
 
   if (!worst.length) {
     return (
       <p className="text-sm text-muted-foreground">
-        Nothing failed in this run — every answerable question retrieved a relevant source and
-        every should-refuse question was refused.
+        Nothing failed in this run — every answerable question retrieved a relevant source and every
+        should-refuse question was refused.
       </p>
     );
   }
@@ -616,8 +629,8 @@ function AnswerQuality() {
         <h2 className="text-lg font-semibold">Answer quality</h2>
         <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
           Ask your chatbot a fixed set of questions and score the answers, so a change to how it
-          searches or writes can be judged on evidence rather than on a hunch. Each run costs
-          money — one model call per question, plus the scoring.
+          searches or writes can be judged on evidence rather than on a hunch. Each run costs money
+          — one model call per question, plus the scoring.
         </p>
       </div>
 
@@ -712,9 +725,7 @@ function AnswerQuality() {
                 }}
                 className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50"
                 title={
-                  selected.approved_count === 0
-                    ? 'Approve at least one question first'
-                    : undefined
+                  selected.approved_count === 0 ? 'Approve at least one question first' : undefined
                 }
               >
                 {startRun.isPending ? (

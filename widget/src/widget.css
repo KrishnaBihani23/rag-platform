@@ -1,0 +1,406 @@
+/*
+ * The widget's styles, inside the iframe.
+ *
+ * Plain CSS, no framework, and every class prefixed `rw-`. The prefix is not
+ * defensive - the frame is its own document, so nothing here can collide with
+ * the host page - it just keeps this file greppable.
+ *
+ * The primary colour is applied inline by the app, with text colour computed for
+ * contrast; nothing in this file hard-codes a brand colour except the neutral
+ * greys.
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: transparent;
+  font:
+    14px/1.45 system-ui,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    'Noto Sans',
+    sans-serif;
+  color: #0f172a;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+/* A visible focus ring on everything focusable. Never `outline: none` without a
+   replacement: a keyboard user on a chat widget has nothing else to go on. */
+:focus-visible {
+  outline: 3px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.rw-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* --- launcher ------------------------------------------------------------ */
+
+.rw-launcher {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  width: 56px;
+  height: 56px;
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.28);
+  transition:
+    transform 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.rw-launcher.rw-bottom-left {
+  right: auto;
+  left: 8px;
+}
+.rw-launcher:hover {
+  transform: scale(1.06);
+}
+.rw-launcher-logo {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+/* --- panel ------------------------------------------------------------------ */
+
+.rw-panel {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 12px 40px rgba(15, 23, 42, 0.3);
+}
+
+/* On a phone the loader makes the frame full-screen, so the panel loses its
+   rounded corners rather than leaving a sliver of page showing round them. */
+@media (max-width: 639px) {
+  .rw-panel {
+    border-radius: 0;
+  }
+}
+
+.rw-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 12px 12px 16px;
+}
+.rw-header-logo {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.25);
+}
+.rw-title {
+  flex: 1;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rw-icon-button {
+  background: transparent;
+  border: 0;
+  padding: 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1;
+}
+.rw-icon-button:hover {
+  background: rgba(15, 23, 42, 0.1);
+}
+.rw-icon-button.rw-active {
+  background: rgba(15, 23, 42, 0.14);
+  font-weight: 700;
+}
+
+/* --- messages ----------------------------------------------------------------- */
+
+.rw-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: #f8fafc;
+}
+
+.rw-bubble {
+  max-width: 88%;
+  padding: 9px 12px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.rw-from-bot {
+  align-self: flex-start;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+}
+.rw-from-you {
+  align-self: flex-end;
+  background: #0f172a;
+  color: #ffffff;
+}
+
+.rw-answer p,
+.rw-paragraph {
+  margin: 0 0 6px;
+}
+.rw-answer p:last-child,
+.rw-paragraph:last-child {
+  margin-bottom: 0;
+}
+.rw-bullets {
+  margin: 4px 0 6px;
+  padding-left: 18px;
+}
+
+.rw-stage {
+  margin: 0;
+  color: #475569;
+  font-style: italic;
+}
+
+.rw-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rw-chip {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  border-radius: 999px;
+  padding: 6px 12px;
+  cursor: pointer;
+  text-align: left;
+}
+.rw-chip:hover {
+  background: #f1f5f9;
+}
+
+/* --- citations ------------------------------------------------------------------ */
+
+.rw-citations {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rw-citation {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 6px 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  font-size: 12.5px;
+}
+.rw-citation-n {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #e2e8f0;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 600;
+}
+.rw-citation-meta {
+  display: block;
+  color: #64748b;
+}
+.rw-citation-link {
+  color: #1d4ed8;
+  text-decoration: underline;
+}
+
+/* --- feedback ---------------------------------------------------------------------- */
+
+.rw-feedback {
+  display: flex;
+  gap: 2px;
+  margin-top: 6px;
+  color: #64748b;
+}
+.rw-thanks {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #475569;
+}
+.rw-comment textarea {
+  width: 100%;
+  min-height: 56px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  resize: vertical;
+}
+.rw-comment-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+/* --- lead form and nudge --------------------------------------------------------------- */
+
+.rw-nudge,
+.rw-lead {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 12px;
+}
+.rw-nudge p,
+.rw-lead-intro {
+  margin: 0 0 8px;
+}
+.rw-field {
+  display: block;
+  margin-bottom: 8px;
+}
+.rw-field span {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 12.5px;
+  color: #475569;
+}
+.rw-field input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+}
+.rw-consent {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 4px 0 10px;
+  font-size: 12.5px;
+  color: #334155;
+}
+.rw-consent input {
+  margin-top: 2px;
+  flex: none;
+}
+
+.rw-primary {
+  width: 100%;
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rw-primary:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.rw-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 13px;
+}
+
+.rw-link {
+  background: transparent;
+  border: 0;
+  padding: 2px;
+  color: #1d4ed8;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* --- composer and footer ----------------------------------------------------------------- */
+
+.rw-composer {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 10px 12px 4px;
+  border-top: 1px solid #e2e8f0;
+  background: #ffffff;
+}
+.rw-input {
+  flex: 1;
+  resize: none;
+  max-height: 96px;
+  padding: 9px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+}
+.rw-send {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.rw-send:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.rw-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 2px 14px 8px;
+  background: #ffffff;
+  font-size: 12px;
+  color: #64748b;
+}
+
+/* People who ask their OS to reduce motion should get none. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

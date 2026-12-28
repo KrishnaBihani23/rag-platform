@@ -109,8 +109,6 @@ export const CRAWL_POLL_INTERVAL_MS = 3000;
  * Lives here rather than beside the component because a file that exports both a
  * component and a plain function breaks React Fast Refresh.
  */
-export function sourcesRefetchInterval(
-  sources: SourceSummary[] | undefined,
-): number | false {
+export function sourcesRefetchInterval(sources: SourceSummary[] | undefined): number | false {
   return sources && anyCrawlRunning(sources) ? CRAWL_POLL_INTERVAL_MS : false;
 }

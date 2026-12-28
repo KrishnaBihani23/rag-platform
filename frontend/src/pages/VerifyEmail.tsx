@@ -43,9 +43,7 @@ export function VerifyEmailPage() {
           {token && verify.isPending && (
             <p className="text-sm text-muted-foreground">Verifying your email...</p>
           )}
-          {verify.isSuccess && (
-            <Alert variant="success">Your email is verified. Thanks!</Alert>
-          )}
+          {verify.isSuccess && <Alert variant="success">Your email is verified. Thanks!</Alert>}
           {verify.isError && (
             <Alert variant="destructive">
               {verify.error instanceof ApiError

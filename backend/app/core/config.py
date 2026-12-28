@@ -64,6 +64,10 @@ class Settings(BaseSettings):
     # How many embedding batches may be in flight at once. Bounded because the
     # provider rate-limits: an unbounded fan-out earns a wall of 429s.
     embedding_concurrency: int = Field(default=4, ge=1, le=32, alias="EMBEDDING_CONCURRENCY")
+    # Rupees per million embedding tokens, so an ingestion job and an eval run can
+    # report what they actually cost. Previously only the chat model was priced,
+    # which made every cost figure quietly incomplete.
+    embedding_price_inr_per_1m: float = Field(default=0.0, alias="EMBEDDING_PRICE_INR_PER_1M")
 
     # --- chat model ----------------------------------------------------------
     # litellm's "<provider>/<model>" form.
@@ -97,7 +101,10 @@ class Settings(BaseSettings):
     # Reciprocal Rank Fusion's damping constant. 60 is the value from the original
     # paper and is not worth tuning before there is an eval set to tune against.
     rrf_k: int = Field(default=60, alias="RRF_K")
-    reranker: str = Field(default="cross-encoder", alias="RERANKER")
+    # "noop" (the default since day 14 measured the cross-encoder as not earning
+    # its latency) or "onnx" / "cross-encoder" for the ONNX model, which is only
+    # in the image when it was built with INCLUDE_RERANKER=true.
+    reranker: str = Field(default="noop", alias="RERANKER")
     # How many of the fused candidates are actually rescored. The cross-encoder
     # costs ~38 ms per pair on CPU, so this is the single biggest latency knob in
     # the system: 30 pairs is ~1.1 s before the model is even called. Day 14
@@ -159,6 +166,29 @@ class Settings(BaseSettings):
     # dominant cost of a run, and a tuning sweep that changes retrieval does not
     # need it on every arm.
     eval_judge_enabled: bool = Field(default=True, alias="EVAL_JUDGE_ENABLED")
+
+    # --- widget (days 15-17) ---------------------------------------------------
+    # Where the widget's frame and assets are served from. The loader posts the
+    # session token to exactly this origin and the iframe accepts messages from
+    # nowhere else, so a wrong value here means a widget that silently never
+    # starts rather than one that is insecure.
+    widget_origin: str = Field(default="http://localhost:8000", alias="WIDGET_ORIGIN")
+    # The API base the widget calls. Separate from widget_origin because in
+    # production they are different hostnames (widget.<domain> and api.<domain>)
+    # served by the same app.
+    public_api_url: str = Field(default="http://localhost:8000", alias="PUBLIC_API_URL")
+    # Signs the session tokens. assert_widget_secret refuses the published
+    # default in production.
+    widget_token_secret: str = Field(default="change-me-in-production", alias="WIDGET_TOKEN_SECRET")
+    # Salts the hashed visitor IP stored on a lead. A rotation invalidates
+    # nothing; it only means older rows cannot be correlated with newer ones,
+    # which for an abuse signal is acceptable.
+    widget_ip_salt: str = Field(default="rag-platform-widget", alias="WIDGET_IP_SALT")
+    # Per-bot ceiling on messages per minute, over and above the per-visitor and
+    # per-IP limits. A bot embedded on a busy site is the case this exists for.
+    widget_bot_messages_per_minute: int = Field(
+        default=120, ge=1, alias="WIDGET_BOT_MESSAGES_PER_MINUTE"
+    )
 
     # --- crawler -------------------------------------------------------------
     # An honest User-Agent. A crawler that hides what it is cannot be blocked by a
@@ -250,6 +280,38 @@ class Settings(BaseSettings):
 
 class UnsafeConfiguration(RuntimeError):
     """A configuration that would be dangerous in production."""
+
+
+# Written by the Dockerfile when INCLUDE_RERANKER=true. Its absence means the
+# 88 MB model is not in the image.
+RERANKER_MARKER = "/opt/fastembed-cache/.reranker-present"
+
+# The names that select the ONNX cross-encoder. Two spellings because the setting
+# shipped as "cross-encoder" and the day 15 brief calls it "onnx"; refusing one of
+# them would be a trap for no benefit.
+ONNX_RERANKERS: Final[frozenset[str]] = frozenset({"onnx", "cross-encoder", "cross_encoder"})
+
+
+def assert_reranker_config(settings: Settings) -> None:
+    """Refuses to start with a reranker the image cannot serve.
+
+    Without this the first question of a fresh process would try to download the
+    model from huggingface.co - 88 MB on a visitor's first question, or an
+    exception if the network is closed, whichever is worse. Failing at boot with
+    a message that names the build arg is the kind of error someone can act on.
+    """
+    import os
+
+    if settings.reranker.strip().lower() not in ONNX_RERANKERS:
+        return
+    if os.path.exists(RERANKER_MARKER):
+        return
+    raise UnsafeConfiguration(
+        f"RERANKER={settings.reranker!r} needs the ONNX cross-encoder model, which "
+        f"this image was not built with. Either set RERANKER=noop (the measured "
+        f"default - see backend/eval/baseline.json), or rebuild with "
+        f"--build-arg INCLUDE_RERANKER=true."
+    )
 
 
 def assert_crawler_config(settings: Settings) -> None:

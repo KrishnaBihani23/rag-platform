@@ -70,6 +70,15 @@ dependencies = [
     # deliberately: PyTorch is ~800 MB of wheel for one 22 MB model we only ever
     # run forwards on CPU.
     "fastembed==0.5.1",
+    # --- widget (days 15-17) ---
+    # Signs the public widget's short-lived session tokens. A bearer token rather
+    # than a cookie because the widget runs on the customer's domain, where a
+    # cookie would be third-party and blocked by default.
+    "pyjwt==2.10.1",
+    # Re-encodes uploaded logos to strip metadata. Also the only way to be sure
+    # an "image" a customer uploaded is actually an image.
+    # Capped below 11 by fastembed, which depends on pillow>=10.3.0,<11.0.0.
+    "pillow==10.4.0",
     # --- observability (day 12) ---
     # Langfuse's OpenTelemetry-based SDK. Instrumented manually rather than via
     # litellm's own Langfuse callback, which would produce a second, flatter
@@ -127,5 +136,9 @@ markers = [
     "slow: takes seconds, not milliseconds (large data volumes)",
     "live: calls a real external API; needs EMBEDDING_API_KEY, excluded by default",
     "db: needs Postgres and Redis; opts the test into the database fixtures",
+    "e2e: drives a real browser against the running stack; excluded by default",
 ]
-addopts = "-m 'not live'"
+# `e2e` is excluded too: it needs the whole compose stack up (API, dashboard and the
+# demo customer site) and a browser, which only the crawler image has. Run it with
+# `-m e2e` - see tests/e2e/README.md and `make test-e2e`.
+addopts = "-m 'not live and not e2e'"

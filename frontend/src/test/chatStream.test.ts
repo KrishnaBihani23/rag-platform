@@ -96,12 +96,16 @@ describe('streamChat', () => {
 
     const tokens: string[] = [];
     let meta: ChatMeta | null = null;
-    await streamChat('bot-1', { message: 'hi' }, {
-      onMeta: (value) => {
-        meta = value;
+    await streamChat(
+      'bot-1',
+      { message: 'hi' },
+      {
+        onMeta: (value) => {
+          meta = value;
+        },
+        onToken: (text) => tokens.push(text),
       },
-      onToken: (text) => tokens.push(text),
-    });
+    );
 
     expect(meta).not.toBeNull();
     expect(meta!.message_id).toBe('m1');

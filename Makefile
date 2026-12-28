@@ -1,4 +1,4 @@
-.PHONY: up down logs migrate migrate-test test test-browser lint format shell-db reset-db \
+.PHONY: up down logs migrate migrate-test test test-browser test-e2e lint format shell-db reset-db \
 	build-crawler demo-load fe-install fe-dev fe-test fe-build eval-gate eval-baseline
 
 -include .env
@@ -45,6 +45,15 @@ test-browser: build-crawler
 		-e REDIS_URL=redis://redis:6379/1 \
 		-e TEST_DATABASE_URL -e TEST_MIGRATION_DATABASE_URL \
 		--entrypoint "" worker-crawl pytest tests/crawler/test_browser.py -m slow -v
+
+## Widget end-to-end tests: a real browser against the running stack (demo
+## customer site on :8081 allowed / :8082 not). The API must run on fake models:
+## the target recreates it with docker-compose.e2e.yml and restores it afterwards.
+test-e2e: build-crawler
+	docker compose up -d demo-site demo-customer-site frontend
+	docker compose -f docker-compose.yml -f docker-compose.e2e.yml up -d --force-recreate api
+	docker compose run --rm --no-deps --entrypoint "" worker-crawl pytest tests/e2e -m e2e -v; \
+		status=$$?; docker compose up -d --force-recreate api; exit $$status
 
 ## Builds the demo DOCX/PDF and loads the demo knowledge base through the real APIs.
 demo-load:

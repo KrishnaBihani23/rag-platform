@@ -25,6 +25,9 @@ import type {
   SearchDebugResult,
 } from '@/lib/api';
 import { streamChat } from '@/lib/chatStream';
+import { WidgetInstallTab } from '@/pages/widget/WidgetInstallTab';
+import { WidgetPreviewTab } from '@/pages/widget/WidgetPreviewTab';
+import { WidgetSettingsTab } from '@/pages/widget/WidgetSettingsTab';
 import type { ChatStage } from '@/lib/chatStream';
 import { cn } from '@/lib/utils';
 
@@ -471,7 +474,11 @@ function ChatPanel({
 
 // --- the search debug tab -----------------------------------------------------------
 
-function RankedList({ title, chunks, scoreOf }: {
+function RankedList({
+  title,
+  chunks,
+  scoreOf,
+}: {
   title: string;
   chunks: ScoredChunk[];
   scoreOf: (chunk: ScoredChunk) => string;
@@ -520,14 +527,13 @@ function SearchDebug({ kbId }: { kbId: string }) {
     }
   };
 
-  const fmt = (value: number | null, digits = 3) =>
-    value === null ? '-' : value.toFixed(digits);
+  const fmt = (value: number | null, digits = 3) => (value === null ? '-' : value.toFixed(digits));
 
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
-        See what the chatbot finds before it writes anything. No answer is generated, so
-        this costs nothing.
+        See what the chatbot finds before it writes anything. No answer is generated, so this costs
+        nothing.
       </p>
 
       <form
@@ -554,7 +560,9 @@ function SearchDebug({ kbId }: { kbId: string }) {
       {result && (
         <>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md bg-secondary/40 p-3 text-xs">
-            <span>embed {result.embed_ms} ms{result.embed_cache_hit ? ' (cached)' : ''}</span>
+            <span>
+              embed {result.embed_ms} ms{result.embed_cache_hit ? ' (cached)' : ''}
+            </span>
             <span>dense {result.dense_ms} ms</span>
             <span>keyword {result.keyword_ms} ms</span>
             <span>fuse {result.fuse_ms} ms</span>
@@ -594,7 +602,8 @@ export function ChatbotPage() {
   const { data: me } = useMe();
   const canDebug = me?.active_tenant?.role === 'owner' || me?.active_tenant?.role === 'admin';
 
-  const [tab, setTab] = useState<'chat' | 'debug'>('chat');
+  type Tab = 'chat' | 'settings' | 'install' | 'preview' | 'debug';
+  const [tab, setTab] = useState<Tab>('chat');
   const [conversationId, setConversationId] = useState<string | null>(null);
 
   const bots = useQuery({ queryKey: ['bots'], queryFn: api.bots });
@@ -625,14 +634,21 @@ export function ChatbotPage() {
       {botId && (
         <>
           <div className="flex gap-1 border-b border-border">
-            {([
-              ['chat', 'Chat'],
-              ...(canDebug ? [['debug', 'Search debug'] as const] : []),
-            ] as const).map(([value, label]) => (
+            {(
+              [
+                ['chat', 'Test chat'],
+                ['preview', 'Preview'],
+                ['settings', 'Settings'],
+                ['install', 'Install'],
+                ...(canDebug ? [['debug', 'Search debug'] as const] : []),
+              ] as const
+            ).map(([value, label]) => (
               <button
                 key={value}
                 type="button"
-                onClick={() => setTab(value as 'chat' | 'debug')}
+                role="tab"
+                aria-selected={tab === value}
+                onClick={() => setTab(value as Tab)}
                 className={cn(
                   '-mb-px border-b-2 px-3 py-2 text-sm font-medium',
                   tab === value
@@ -662,9 +678,7 @@ export function ChatbotPage() {
               <Card className="h-fit">
                 <CardHeader className="pb-3">
                   <CardTitle className="text-sm">Conversations</CardTitle>
-                  <CardDescription className="text-xs">
-                    Your previous test chats.
-                  </CardDescription>
+                  <CardDescription className="text-xs">Your previous test chats.</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-2">
                   <Button
@@ -705,6 +719,12 @@ export function ChatbotPage() {
                 </CardContent>
               </Card>
             </div>
+          ) : tab === 'settings' ? (
+            <WidgetSettingsTab botId={botId} canEdit={Boolean(canDebug)} />
+          ) : tab === 'install' ? (
+            <WidgetInstallTab botId={botId} />
+          ) : tab === 'preview' ? (
+            <WidgetPreviewTab botId={botId} />
           ) : (
             <Card>
               <CardContent className="p-4">

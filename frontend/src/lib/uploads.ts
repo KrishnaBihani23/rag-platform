@@ -31,7 +31,9 @@ export function clientSideRejection(file: File): string | null {
   if (file.size > MAX_UPLOAD_BYTES) {
     return `This file is ${formatBytes(file.size)}, over the ${MAX_UPLOAD_MB} MB limit.`;
   }
-  if (!ACCEPTED_EXTENSIONS.includes(extensionOf(file.name) as (typeof ACCEPTED_EXTENSIONS)[number])) {
+  if (
+    !ACCEPTED_EXTENSIONS.includes(extensionOf(file.name) as (typeof ACCEPTED_EXTENSIONS)[number])
+  ) {
     return `We can only read ${ACCEPTED_LABEL} files.`;
   }
   return null;

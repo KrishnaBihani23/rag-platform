@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- An empty icon, so the browser does not request /favicon.ico and print a 404 in
+     the console - which would be indistinguishable from an error caused by the widget. -->
+<link rel="icon" href="data:,">
+<title>Demo Tech Academy, Pune - Courses and Admissions</title>
+<style>
+  /* Deliberately hostile CSS, as on a real WordPress theme. If the widget is
+     built correctly none of this can touch it, because it lives in an iframe. */
+  * { box-sizing: content-box !important; }
+  div, p, button, input { line-height: 3 !important; font-family: Papyrus, fantasy !important; }
+  iframe { border: 5px solid red !important; }
+  body { margin: 0; font-family: Georgia, serif; background: #fffaf0; color: #3b2f2f; }
+  header { background: #7c2d12; color: #fff; padding: 24px 48px; }
+  main { max-width: 760px; margin: 32px auto; padding: 0 24px; }
+  .hero { padding: 48px 0; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { border: 1px solid #d6c7b0; padding: 8px; text-align: left; }
+</style>
+</head>
+<body>
+<header><h1>Demo Tech Academy, Pune</h1><p>A fictional institute used to demonstrate the chatbot.</p></header>
+<main>
+  <section class="hero">
+    <h2>Build a career in technology</h2>
+    <p>Small batches, working trainers, and projects reviewed by practitioners. This page
+       stands in for a real institute's website: it is served from a different origin
+       from the dashboard and the API, exactly as a customer's site would be.</p>
+  </section>
+  <h3>Popular programmes</h3>
+  <table>
+    <tr><th>Programme</th><th>Duration</th></tr>
+    <tr><td>Full Stack Java</td><td>6 months</td></tr>
+    <tr><td>Data Science</td><td>8 months</td></tr>
+    <tr><td>Digital Marketing</td><td>4 months</td></tr>
+  </table>
+</main>
+
+<!-- The snippet a customer pastes before </body>. -->
+<script src="__WIDGET_ORIGIN__/w/loader.js" data-site-key="__SITE_KEY__" async></script>
+</body>
+</html>
