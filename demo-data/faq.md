@@ -1,59 +1,63 @@
-# Demo Tech Academy — Frequently Asked Questions
+# Demo Tech Academy - frequently asked questions
 
-*Demo Tech Academy is a fictional institute used for demos and testing. It is not
-a real organisation and the contact details below are not real.*
+Questions people actually ask the front desk, in the language they ask them in. Some are in Hinglish because that is how a good share of enquiries arrive.
 
-## Admission process
+## What documents do I need for admission?
 
-Admission runs in four steps:
+Bring your class 10 and class 12 marksheets, your degree marksheet or latest semester result, a government photo ID such as Aadhaar or a passport, and four passport-size photographs. If you are employed, a letter from your employer is helpful for the weekend batches but is not mandatory.
 
-1. Fill in the enquiry form on our website or call the admissions desk.
-2. Attend a free counselling session, online or at the campus.
-3. Take a short aptitude check. There is no pass or fail — it only helps us place
-   you in the right batch.
-4. Pay the first instalment and collect your enrolment letter.
+## Can I pay the fee in instalments?
 
-The whole process usually takes three to four working days.
+Yes. Every programme can be paid in three instalments with no interest charged. The first instalment is due at admission, the second at the end of the first month, and the third at the midpoint of the programme. A five per cent discount applies if the whole fee is paid at admission.
 
-## Documents required for admission
+## Fees kitni hai aur instalment me de sakte hain kya?
 
-Please bring photocopies of:
+Haan, aap teen instalment me fee de sakte hain aur koi interest nahi lagta. Pehla instalment admission ke time, doosra pehle mahine ke end me, aur teesra course ke beech me. Poori fee ek saath dene par paanch percent discount milta hai.
 
-- Class 10 and Class 12 marksheets
-- Your degree marksheet or provisional certificate, if you have one
-- Aadhaar card or any government photo ID
-- Four passport-size photographs
-- A cancelled cheque, only if you are paying by EMI
+## Demo class milti hai kya?
 
-Originals are needed for verification at the time of enrolment but are returned
-the same day.
+Haan. Har mahine ke pehle Saturday ko subah 11 baje free demo class hoti hai. Do din pehle phone ya email se seat book karni padti hai.
 
-## Scholarships
+## Is there a free demo class?
 
-Demo Tech Academy offers three scholarships:
+Yes. One free demo class is held on the first Saturday of every month at 11:00. Seats must be booked at least two days in advance by phone or email, because the demo room holds thirty people.
 
-- **Merit scholarship** — 20% off the course fee for students with 80% or above
-  in Class 12.
-- **Early bird** — 10% off if you enrol more than 30 days before the batch starts.
-- **Sibling discount** — 15% off for a second family member enrolling within one year.
+## What is the refund policy?
 
-Only one scholarship can be applied to a course. Scholarships cannot be combined
-with the referral bonus.
+The first instalment is refundable in full, less a two thousand rupee administration charge, if the request is made within seven days of admission and before the fourth class. After the fourth class no refund is given, though a one-time transfer to a later batch of the same programme is allowed.
 
-## Certificates
+## Placement support milega?
 
-Every student who completes a course and the capstone project receives a Demo Tech
-Academy completion certificate. Students who score above 75% in the final
-assessment also receive a merit certificate. Certificates are issued within 15
-working days of course completion and are verifiable from the student portal.
+Haan. Resume review, teen mock interviews, aur Pune, Mumbai aur Bengaluru ki hiring partner companies me introductions milte hain. Placement guarantee nahi hai - koi bhi institute honestly guarantee nahi de sakta.
 
-## Contact and address
+## Do you guarantee a job?
 
-Demo Tech Academy
-2nd Floor, Sunrise Business Park
-Baner Road, Pune 411045
-Maharashtra, India
+No, and we would be cautious of any institute that does. What is provided is resume review, three mock interviews with written feedback, and introductions to hiring partners in Pune, Mumbai and Bengaluru. Of the students who completed a programme in the last cycle and were actively looking, most found a role within six months.
 
-Phone: 020 1234 5678
-Email: admissions@demotechacademy.example
-Office hours: Monday to Saturday, 10:00 to 19:00
+## Are classes online or in person?
+
+Both. Every batch runs in the classroom at FC Road and is streamed live for students who have chosen the online option. Recordings stay available for six months after the batch ends. Lab sessions for Cloud and DevOps and for Cyber Security are in person only, because they use the physical lab network.
+
+## Can I switch from the weekday batch to the weekend batch?
+
+Yes, once per programme and subject to seats being available in the target batch. Ask the front desk at least a week before the switch so the attendance record can be moved across.
+
+## Certificate milta hai course ke baad?
+
+Haan. Course complete karne par aur saare graded projects submit karne par certificate milta hai. Certificate par aapka naam, course ka naam aur duration hoti hai.
+
+## Is a certificate provided?
+
+Yes. A completion certificate is issued once the programme is finished and all graded projects have been submitted. It names the student, the programme and its duration. It is an institute certificate and is not a university qualification.
+
+## What happens if I miss a class?
+
+Every session is recorded and the recording is available within twenty-four hours. If more than four sessions are missed in a month, the trainer will suggest a catch-up slot, which is free of charge.
+
+## Do you have a hostel?
+
+No. The institute does not provide accommodation and does not have tie-ups with hostels or paying-guest facilities. Students relocating to Pune usually arrange accommodation independently in the Shivajinagar or Deccan area.
+
+## Is there any scholarship or fee concession?
+
+A ten per cent concession is offered to candidates who have completed another programme at the institute, and to two students per batch nominated through the partner college scheme. There is no means-tested scholarship.

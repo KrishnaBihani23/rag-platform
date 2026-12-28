@@ -40,3 +40,10 @@ Thumbs.db
 ## Alembic (do NOT ignore versions/ - migrations are tracked)
 demo-data/prospectus.docx
 demo-data/fee-structure.pdf
+
+# Evaluation run artefacts. These belong to one run against one tenant's data and
+# are regenerated on demand; eval/baseline.json is the one that IS committed,
+# because a threshold nobody can see is a threshold nobody trusts.
+demo-data/experiments.json
+demo-data/judge-calibration.csv
+demo-data/.reindex-state.json

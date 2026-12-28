@@ -42,6 +42,10 @@ UPLOADS = [
     ("prospectus.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
     ("fee-structure.pdf", "application/pdf"),
     ("faq.md", "text/markdown"),
+    # The outdated circular nobody withdrew. Loaded on purpose: two documents
+    # that both answer "what is the fee?", only one of them current, is the most
+    # interesting retrieval problem in this corpus.
+    ("fee-circular-2025.md", "text/markdown"),
 ]
 
 
@@ -142,7 +146,10 @@ async def main() -> int:
         if not args.skip_crawl:
             response = await client.post(
                 f"{api}/api/v1/knowledge-bases/{kb_id}/sources/website",
-                json={"url": DEMO_SITE_URL, "max_pages": 10},
+                # The demo site has 28 pages: 9 courses under /courses/, the same 9
+                # duplicated under /programmes/, and 10 others. 40 leaves room
+                # for all of them plus the pages the plan cap might add later.
+                json={"url": DEMO_SITE_URL, "max_pages": 40},
                 headers=headers,
             )
             if response.status_code == 409:
@@ -156,9 +163,10 @@ async def main() -> int:
                 # relaxing the guard is the stack owner's decision, not a script's.
                 print(
                     "  SKIPPED the website crawl. The demo site is on a private\n"
-                    "  address and CRAWLER_ALLOW_PRIVATE_HOSTS is false, so the SSRF\n"
+                    "  address and demo-site is not in CRAWLER_PRIVATE_HOST_ALLOWLIST,\n"
+                    "  so the SSRF\n"
                     "  guard refused it - which is correct. To include the website,\n"
-                    "  set CRAWLER_ALLOW_PRIVATE_HOSTS=true in .env and restart api\n"
+                    "  set CRAWLER_PRIVATE_HOST_ALLOWLIST=demo-site in .env and restart api\n"
                     "  and worker-crawl. It is development-only: the app refuses to\n"
                     "  start with it enabled when ENV is production or staging."
                 )
