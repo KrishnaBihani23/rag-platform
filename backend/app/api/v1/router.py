@@ -6,6 +6,7 @@ from fastapi import APIRouter
 
 from app.api.v1.health import router as health_router
 from app.modules.auth.router import router as auth_router
+from app.modules.evaluation.router import router as evaluation_router
 from app.modules.generation.router import router as playground_router
 from app.modules.ingestion.documents_router import router as documents_router
 from app.modules.ingestion.router import router as knowledge_bases_router
@@ -22,3 +23,4 @@ api_v1_router.include_router(documents_router)
 api_v1_router.include_router(sources_router)
 api_v1_router.include_router(playground_router)
 api_v1_router.include_router(retrieval_router)
+api_v1_router.include_router(evaluation_router)

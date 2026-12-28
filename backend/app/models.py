@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from app.modules.auth.models import AppUser, EmailVerificationToken, UserSession
 from app.modules.billing.models import Plan, Subscription
+from app.modules.evaluation.models import EvalDataset, EvalItem, EvalResult, EvalRun
 from app.modules.generation.models import Conversation, Message, MessageSource
 from app.modules.ingestion.models import (
     Chunk,
@@ -41,6 +42,10 @@ __all__ = [
     "CrawlPage",
     "Document",
     "EmailVerificationToken",
+    "EvalDataset",
+    "EvalItem",
+    "EvalResult",
+    "EvalRun",
     "IngestionJob",
     "KnowledgeBase",
     "Message",

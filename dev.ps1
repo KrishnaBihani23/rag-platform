@@ -10,8 +10,12 @@ param(
     [Parameter(Position = 0, Mandatory = $true)]
     [ValidateSet("up", "down", "logs", "migrate", "migrate-test", "test", "lint", "format",
         "shell-db", "reset-db", "build-crawler", "test-browser", "demo-load",
-        "fe-install", "fe-dev", "fe-test", "fe-build")]
-    [string]$Target
+        "fe-install", "fe-dev", "fe-test", "fe-build", "eval-gate", "eval-baseline")]
+    [string]$Target,
+
+    # The dataset id for eval-gate, or the run id for eval-baseline.
+    [Parameter(Position = 1)]
+    [string]$Id
 )
 
 $ErrorActionPreference = "Stop"
@@ -115,6 +119,19 @@ function Invoke-FeTest {
 
 function Invoke-FeBuild { docker compose run --rm --no-deps frontend npm run build }
 
+# Runs the demo dataset and compares it with eval/baseline.json. Deliberately NOT
+# part of `dev.ps1 test`: every run spends real money with the model provider.
+function Invoke-EvalGate {
+    if (-not $Id) { throw "usage: ./dev.ps1 eval-gate <dataset-id>" }
+    docker compose run --rm api python scripts/eval_gate.py --dataset $Id --label "pre-deploy"
+}
+
+# Accepts the current numbers as the new baseline. Commit the result.
+function Invoke-EvalBaseline {
+    if (-not $Id) { throw "usage: ./dev.ps1 eval-baseline <run-id>" }
+    docker compose run --rm api python scripts/eval_gate.py --save-baseline --run $Id
+}
+
 switch ($Target) {
     "up"           { Invoke-Up }
     "down"         { Invoke-Down }
@@ -133,4 +150,6 @@ switch ($Target) {
     "fe-dev"       { Invoke-FeDev }
     "fe-test"      { Invoke-FeTest }
     "fe-build"     { Invoke-FeBuild }
+    "eval-gate"    { Invoke-EvalGate }
+    "eval-baseline" { Invoke-EvalBaseline }
 }

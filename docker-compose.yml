@@ -60,7 +60,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     restart: unless-stopped
-    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=2 --queues=default
+    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=2 --queues=default,eval
     env_file:
       - .env
     volumes:
@@ -112,7 +112,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     restart: unless-stopped
-    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=2 --queues=default,crawl
+    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=2 --queues=default,crawl,eval
     env_file:
       - .env
     environment:

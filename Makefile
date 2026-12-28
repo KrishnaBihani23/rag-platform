@@ -1,5 +1,5 @@
 .PHONY: up down logs migrate migrate-test test test-browser lint format shell-db reset-db \
-	build-crawler demo-load fe-install fe-dev fe-test fe-build
+	build-crawler demo-load fe-install fe-dev fe-test fe-build eval-gate eval-baseline
 
 -include .env
 export
@@ -51,6 +51,20 @@ demo-load:
 	docker compose up -d demo-site
 	docker compose run --rm api python scripts/build_demo_files.py
 	docker compose run --rm api python scripts/load_demo_data.py
+
+## Runs the demo dataset and compares it with eval/baseline.json.
+## NOT part of `make test`: every run spends real money with the model provider,
+## and a gate that bankrupts the project gets switched off within a week. Run it
+## deliberately, before a deploy that changes retrieval or generation.
+##   make eval-gate DATASET=<uuid>
+eval-gate:
+	docker compose run --rm api python scripts/eval_gate.py --dataset "$(DATASET)" --label "pre-deploy"
+
+## Writes the current numbers to eval/baseline.json, after a deliberate decision
+## to accept them. Commit the result.
+##   make eval-baseline RUN=<uuid>
+eval-baseline:
+	docker compose run --rm api python scripts/eval_gate.py --save-baseline --run "$(RUN)"
 
 lint:
 	docker compose run --rm api sh -c "ruff check . && ruff format --check . && mypy app/"

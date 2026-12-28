@@ -4,6 +4,7 @@ import { AppShell } from '@/components/AppShell';
 import { RedirectIfAuthenticated, RequireAuth } from '@/components/RequireAuth';
 import { ChatbotPage } from '@/pages/Chatbot';
 import { ComingSoonPage } from '@/pages/ComingSoon';
+import { SettingsPage } from '@/pages/Settings';
 import { LoginPage } from '@/pages/Login';
 import { OverviewPage } from '@/pages/Overview';
 import { SignupPage } from '@/pages/Signup';
@@ -28,7 +29,7 @@ export function App() {
           <Route path="/chatbot" element={<ChatbotPage />} />
           <Route path="/conversations" element={<ComingSoonPage title="Conversations" />} />
           <Route path="/analytics" element={<ComingSoonPage title="Analytics" />} />
-          <Route path="/settings" element={<ComingSoonPage title="Settings" />} />
+          <Route path="/settings" element={<SettingsPage />} />
         </Route>
       </Route>
 

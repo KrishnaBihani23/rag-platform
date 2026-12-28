@@ -28,6 +28,7 @@ celery_app = Celery(
         "app.workers.tasks.auth",
         "app.workers.tasks.ingestion",
         "app.workers.tasks.crawl",
+        "app.workers.tasks.evaluation",
     ],
 )
 
@@ -44,5 +45,10 @@ celery_app.conf.update(
     # queue layout is visible in one place.
     task_routes={
         "crawl.*": {"queue": "crawl"},
+        # Evaluation runs are long and provider-bound; one tuning run must not
+        # sit in front of every tenant's file upload. Served by the default
+        # worker rather than its own service, because evals are started
+        # deliberately by one person, not continuously by customers.
+        "eval.*": {"queue": "eval"},
     },
 )
