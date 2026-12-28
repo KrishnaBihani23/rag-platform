@@ -73,19 +73,46 @@ def _unreachable_langfuse(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 @pytest.mark.usefixtures("_unreachable_langfuse")
 def test_exporting_to_an_unreachable_host_returns_rather_than_raising() -> None:
-    """The exporter swallows its own failures. Nothing above it has to know."""
+    """The exporter swallows its own failures. Nothing above it has to know.
+
+    This asserts only that it RETURNS. export() is deliberately unbounded - it is
+    finalise() that puts it on a thread with a deadline - so timing it here would
+    be testing the wrong function. An earlier version did exactly that and went
+    flaky whenever the suite was under load.
+    """
     exporter = get_exporter()
-    trace = RequestTrace(name="chat", trace_id=uuid4().hex)
+    trace = RequestTrace(name="chat")
     with trace.observe("embed_query") as step:
         step.set(cache_hit=False)
     trace.finish()
 
-    started = time.monotonic()
     # Must not raise, whatever the SDK does underneath.
     exporter.export(trace)
+
+
+@pytest.mark.usefixtures("_unreachable_langfuse")
+def test_finalise_gives_up_on_a_dead_host_within_its_deadline() -> None:
+    """THE latency guarantee, asserted on the function that actually makes it.
+
+    finalise() runs the export on a daemon thread and waits EXPORT_TIMEOUT_S. An
+    unbounded export against an unroutable address blocks for about six seconds,
+    which would be six seconds of dead air before the stream's `done` frame on
+    every single answer.
+    """
+    from app.core.observability.chat import EXPORT_TIMEOUT_S, finalise
+
+    trace = RequestTrace(name="chat")
+    with trace.observe("embed_query"):
+        pass
+
+    started = time.monotonic()
+    finalise(trace)
     elapsed = time.monotonic() - started
 
-    assert elapsed < MAX_TRACING_OVERHEAD_S, f"exporting to a dead host blocked for {elapsed:.1f}s"
+    # The deadline plus room for thread scheduling under a loaded test run.
+    assert (
+        elapsed < EXPORT_TIMEOUT_S + 3.0
+    ), f"finalise blocked for {elapsed:.1f}s against a dead host"
 
 
 @pytest.mark.usefixtures("_unreachable_langfuse")

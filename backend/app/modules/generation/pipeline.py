@@ -335,7 +335,7 @@ async def answer_question(
                 session_factory,
                 tenant_id=tenant_id,
                 user_id=user_id,
-                conversation_id=conversation_id,
+                conversation_id=conversation,
                 user_message_id=user_message_id,
                 assistant_message_id=assistant_message_id,
                 user_message=user_message,
@@ -343,9 +343,13 @@ async def answer_question(
             )
 
     # --- conversation and the user's turn -----------------------------
+    # A separate, non-optional local: the parameter stays `UUID | None` because a
+    # caller may omit it, but from here on there is always a conversation, and
+    # saying so holds the rest of the function to it.
+    conversation: UUID
     if persist:
         async with tenant_session(tenant_id, user_id, session_factory=session_factory) as session:
-            conversation_id = await _open_conversation(
+            conversation = await _open_conversation(
                 session,
                 tenant_id=tenant_id,
                 bot=bot,
@@ -353,20 +357,20 @@ async def answer_question(
                 conversation_id=conversation_id,
                 visitor_id=visitor_id,
             )
-            history = await _load_history(session, conversation_id, settings.rag_history_turns)
+            history = await _load_history(session, conversation, settings.rag_history_turns)
     else:
         # An evaluation run. Opening a conversation here would write a row before
         # the persist guard is ever consulted, which is how forty test questions
         # end up in a customer's history - so the id is synthesised instead and
         # nothing is written. There is no history to load either: each eval item
         # is a standalone question by construction.
-        conversation_id = conversation_id or uuid4()
+        conversation = conversation_id or uuid4()
         history = []
 
     # Set now rather than at build time: a new conversation has no id until the
     # row exists, and session_id is what makes a multi-turn exchange read as one
     # thread rather than as unrelated requests.
-    record.session_id = str(conversation_id)
+    record.session_id = str(conversation)
     record.input = user_message
 
     user_message_id = uuid4()
@@ -374,7 +378,7 @@ async def answer_question(
     yield AnswerEvent(
         "meta",
         {
-            "conversation_id": str(conversation_id),
+            "conversation_id": str(conversation),
             "message_id": str(assistant_message_id),
             "user_message_id": str(user_message_id),
         },
