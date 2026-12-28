@@ -30,6 +30,15 @@ MAX_RESEND_PER_EMAIL = 3
 SIGNUP_WINDOW_SECONDS = 60 * 60
 MAX_SIGNUPS_PER_IP = 5
 
+# Every playground message costs an embedding call, a cross-encoder pass and a
+# chat completion, so an unthrottled loop spends real money on the tenant's own
+# plan. Per USER rather than per tenant: a shared tenant limit would let one
+# member lock out their colleagues, and the account is already authenticated so
+# there is a stable id to key on. 30/minute is far above human typing speed and
+# far below what a script can do.
+PLAYGROUND_WINDOW_SECONDS = 60
+MAX_PLAYGROUND_MESSAGES_PER_MINUTE = 30
+
 
 @dataclass(frozen=True)
 class RateLimitDecision:
@@ -71,6 +80,10 @@ def _resend_key(email: str) -> str:
 
 def _signup_key(ip: str) -> str:
     return f"ratelimit:signup:ip:{ip}"
+
+
+def _playground_key(user_id: str) -> str:
+    return f"ratelimit:playground:user:{user_id}"
 
 
 async def check_login_allowed(email: str, ip: str | None) -> RateLimitDecision:
@@ -116,3 +129,18 @@ async def check_signup_allowed(ip: str | None) -> RateLimitDecision:
 async def record_signup(ip: str | None) -> None:
     if ip:
         await _increment(_signup_key(ip), SIGNUP_WINDOW_SECONDS)
+
+
+async def check_playground_allowed(user_id: str) -> RateLimitDecision:
+    """Counts BEFORE the work, and counts every accepted message.
+
+    Unlike login, what is being limited is spend rather than guessing, so a
+    successful message counts exactly as much as a failed one - it cost the same.
+    """
+    if await _count(_playground_key(user_id)) >= MAX_PLAYGROUND_MESSAGES_PER_MINUTE:
+        return RateLimitDecision(allowed=False, scope="user")
+    return RateLimitDecision(allowed=True)
+
+
+async def record_playground_message(user_id: str) -> None:
+    await _increment(_playground_key(user_id), PLAYGROUND_WINDOW_SECONDS)

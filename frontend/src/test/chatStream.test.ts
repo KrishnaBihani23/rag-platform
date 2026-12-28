@@ -161,3 +161,100 @@ describe('streamChat', () => {
     expect(tokens).toEqual(['ok']);
   });
 });
+
+describe('streamChat status events', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn());
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reports each stage before the first token', async () => {
+    // The whole reason the stages exist: embedding, retrieval and reranking run
+    // for over a second before the model says anything, and an idle box reads as
+    // broken.
+    const frames = [
+      'event: meta\ndata: {"conversation_id":"c1","message_id":"m1","user_message_id":"u1"}\n\n',
+      'event: status\ndata: {"stage":"searching"}\n\n',
+      'event: status\ndata: {"stage":"reading"}\n\n',
+      'event: status\ndata: {"stage":"writing"}\n\n',
+      'event: token\ndata: {"text":"The fee is 45000 [1]."}\n\n',
+      'event: final\ndata: {"answer":"The fee is 45000 [1].","citations":[],' +
+        '"answer_status":"answered","status_reason":null,"message_id":"m1"}\n\n',
+      'event: done\ndata: {}\n\n',
+    ];
+    vi.mocked(fetch).mockResolvedValue(sseResponse(frames));
+
+    const order: string[] = [];
+
+    await streamChat(
+      'bot-1',
+      { message: 'What is the fee?' },
+      {
+        onStatus: (stage) => order.push(`status:${stage}`),
+        onToken: () => order.push('token'),
+        onFinal: () => order.push('final'),
+      },
+    );
+
+    expect(order).toEqual([
+      'status:searching',
+      'status:reading',
+      'status:writing',
+      'token',
+      'final',
+    ]);
+  });
+
+  it('ignores a stage it does not know', async () => {
+    // Forward compatibility: a new stage added server-side must not break an old
+    // tab that is still open.
+    const frames = [
+      'event: status\ndata: {"stage":"polishing"}\n\n',
+      'event: token\ndata: {"text":"hello"}\n\n',
+      'event: done\ndata: {}\n\n',
+    ];
+    vi.mocked(fetch).mockResolvedValue(sseResponse(frames));
+
+    const stages: string[] = [];
+    const tokens: string[] = [];
+    await streamChat(
+      'bot-1',
+      { message: 'hi' },
+      { onStatus: (stage) => stages.push(stage), onToken: (text) => tokens.push(text) },
+    );
+
+    expect(stages).toEqual(['polishing']);
+    expect(tokens).toEqual(['hello']);
+  });
+
+  it('survives a stream with no status events at all', async () => {
+    // Smalltalk short-circuits before any stage is emitted.
+    const frames = [
+      'event: meta\ndata: {"conversation_id":"c1","message_id":"m1","user_message_id":"u1"}\n\n',
+      'event: token\ndata: {"text":"Hello!"}\n\n',
+      'event: final\ndata: {"answer":"Hello!","citations":[],"answer_status":"smalltalk",' +
+        '"status_reason":"greeting","message_id":"m1"}\n\n',
+      'event: done\ndata: {}\n\n',
+    ];
+    vi.mocked(fetch).mockResolvedValue(sseResponse(frames));
+
+    const stages: string[] = [];
+    let final: ChatFinal | null = null;
+    await streamChat(
+      'bot-1',
+      { message: 'hi' },
+      {
+        onStatus: (stage) => stages.push(stage),
+        onFinal: (value) => {
+          final = value;
+        },
+      },
+    );
+
+    expect(stages).toEqual([]);
+    expect(final).not.toBeNull();
+    expect(final!.answer_status).toBe('smalltalk');
+  });
+});

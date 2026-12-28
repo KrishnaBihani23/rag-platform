@@ -28,8 +28,16 @@ export interface ChatFinal {
   message_id: string;
 }
 
+/**
+ * Coarse progress, in the order the server emits them. There is deliberately no
+ * percentage: the durations vary by an order of magnitude between a cached
+ * embedding and a cold one, so any bar would be a lie.
+ */
+export type ChatStage = 'searching' | 'reading' | 'writing';
+
 export interface ChatStreamHandlers {
   onMeta?: (meta: ChatMeta) => void;
+  onStatus?: (stage: ChatStage) => void;
   onToken?: (text: string) => void;
   onFinal?: (final: ChatFinal) => void;
   onError?: (error: { code: string; message: string }) => void;
@@ -117,6 +125,9 @@ function dispatch(frame: string, handlers: ChatStreamHandlers): boolean {
   switch (event) {
     case 'meta':
       handlers.onMeta?.(data as ChatMeta);
+      return false;
+    case 'status':
+      handlers.onStatus?.((data as { stage: ChatStage }).stage);
       return false;
     case 'token':
       handlers.onToken?.((data as { text: string }).text);

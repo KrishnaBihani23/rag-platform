@@ -1,0 +1,21 @@
+# Keeps local tool caches and the host virtualenv out of the build context.
+#
+# Without this the context was 269 MB, of which 314 MB on disk (.mypy_cache at
+# 217 MB and .venv at 97 MB) is material the image must not contain anyway: the
+# venv is built inside the image by `uv sync`, and a host venv copied in would
+# shadow it with Windows-built wheels. Every image build paid roughly three
+# minutes to transfer files it then ignored.
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+
+# Local state that is never part of an image.
+.env
+data/
+uploads/
+htmlcov/
+.coverage
+*.log

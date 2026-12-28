@@ -34,6 +34,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.observability.trace import RequestTrace
 from app.modules.retrieval.search import apply_iterative_scan
 
 logger = structlog.get_logger(__name__)
@@ -85,6 +86,11 @@ class RetrievalResult:
     dense_ms: int = 0
     keyword_ms: int = 0
     fuse_ms: int = 0
+    # True when the precise AND query matched nothing and the OR fallback ran.
+    # Recorded because it changes what the keyword arm means: an OR query ranks
+    # by how many content words a chunk happens to contain, which is a weaker
+    # signal than an AND match and worth knowing about when reading an eval.
+    keyword_fallback_used: bool = False
 
     @property
     def retrieval_ms(self) -> int:
@@ -371,12 +377,15 @@ async def keyword_search(
     index_version: int,
     query: str,
     limit: int,
-) -> list[Candidate]:
+) -> tuple[list[Candidate], bool]:
     """Full-text search over the generated tsvector column.
 
     Tries the precise AND query first and falls back to OR when it finds nothing;
     see the note above _KEYWORD_SQL_TEMPLATE for why that fallback is not
     optional.
+
+    Returns the candidates and whether the OR fallback was the one that produced
+    them.
     """
     params = {
         "tenant_id": str(tenant_id),
@@ -388,10 +397,12 @@ async def keyword_search(
     }
 
     rows = (await session.execute(_KEYWORD_SQL, params)).all()
+    fallback_used = False
     if not rows:
         fallback = any_term_query(query)
         if fallback:
             rows = (await session.execute(_KEYWORD_SQL, {**params, "query": fallback})).all()
+            fallback_used = bool(rows)
 
     candidates = []
     for position, row in enumerate(rows, start=1):
@@ -399,7 +410,7 @@ async def keyword_search(
         candidate.keyword_rank = position
         candidate.keyword_score = float(row._mapping["rank"])
         candidates.append(candidate)
-    return candidates
+    return candidates, fallback_used
 
 
 def reciprocal_rank_fusion(
@@ -448,42 +459,66 @@ async def hybrid_search(
     index_version: int,
     query: str,
     query_vector: list[float],
+    trace: RequestTrace | None = None,
 ) -> RetrievalResult:
-    """Runs both searches and fuses them."""
+    """Runs both searches and fuses them.
+
+    `trace` is our own plain dataclass, not a vendor's client, so recording the
+    three stages here costs this module nothing but a list append and keeps the
+    exported trace honest - the two searches have very different latencies and
+    collapsing them into one "retrieval" span hides which one is slow.
+    """
     settings = get_settings()
     result = RetrievalResult()
+    recorder = trace or RequestTrace(name="retrieval")
 
     started = time.monotonic()
-    result.dense = await dense_search(
-        session,
-        tenant_id=tenant_id,
-        kb_id=kb_id,
-        index_version=index_version,
-        query_vector=query_vector,
-        limit=settings.retrieval_dense_k,
-    )
-    result.dense_ms = int((time.monotonic() - started) * 1000)
+    with recorder.observe("retrieve_dense") as step:
+        result.dense = await dense_search(
+            session,
+            tenant_id=tenant_id,
+            kb_id=kb_id,
+            index_version=index_version,
+            query_vector=query_vector,
+            limit=settings.retrieval_dense_k,
+        )
+        result.dense_ms = int((time.monotonic() - started) * 1000)
+        step.set(limit=settings.retrieval_dense_k, returned=len(result.dense))
 
     started = time.monotonic()
-    result.keyword = await keyword_search(
-        session,
-        tenant_id=tenant_id,
-        kb_id=kb_id,
-        index_version=index_version,
-        query=query,
-        limit=settings.retrieval_keyword_k,
-    )
-    result.keyword_ms = int((time.monotonic() - started) * 1000)
+    with recorder.observe("retrieve_keyword") as step:
+        result.keyword, result.keyword_fallback_used = await keyword_search(
+            session,
+            tenant_id=tenant_id,
+            kb_id=kb_id,
+            index_version=index_version,
+            query=query,
+            limit=settings.retrieval_keyword_k,
+        )
+        result.keyword_ms = int((time.monotonic() - started) * 1000)
+        step.set(
+            limit=settings.retrieval_keyword_k,
+            returned=len(result.keyword),
+            fallback_used=result.keyword_fallback_used,
+        )
 
     started = time.monotonic()
-    # Fused over COPIES, so the per-list results keep their own identity for the
-    # debug endpoint - reciprocal_rank_fusion mutates what it merges.
-    import copy
+    with recorder.observe("fuse") as step:
+        # Fused over COPIES, so the per-list results keep their own identity for
+        # the debug endpoint - reciprocal_rank_fusion mutates what it merges.
+        import copy
 
-    result.fused = reciprocal_rank_fusion(
-        copy.deepcopy(result.dense), copy.deepcopy(result.keyword), settings.rrf_k
-    )
-    result.fuse_ms = int((time.monotonic() - started) * 1000)
+        result.fused = reciprocal_rank_fusion(
+            copy.deepcopy(result.dense), copy.deepcopy(result.keyword), settings.rrf_k
+        )
+        result.fuse_ms = int((time.monotonic() - started) * 1000)
+        step.set(
+            rrf_k=settings.rrf_k,
+            fused=len(result.fused),
+            overlap=sum(
+                1 for c in result.fused if c.dense_rank is not None and c.keyword_rank is not None
+            ),
+        )
 
     logger.info(
         "retrieval_done",
@@ -494,5 +529,6 @@ async def hybrid_search(
         fused=len(result.fused),
         dense_ms=result.dense_ms,
         keyword_ms=result.keyword_ms,
+        keyword_fallback_used=result.keyword_fallback_used,
     )
     return result

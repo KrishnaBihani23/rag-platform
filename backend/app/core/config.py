@@ -6,8 +6,11 @@ rather than letting the app start in a half-configured state.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import cached_property, lru_cache
-from typing import Final
+from typing import Any, Final
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -95,6 +98,11 @@ class Settings(BaseSettings):
     # paper and is not worth tuning before there is an eval set to tune against.
     rrf_k: int = Field(default=60, alias="RRF_K")
     reranker: str = Field(default="cross-encoder", alias="RERANKER")
+    # How many of the fused candidates are actually rescored. The cross-encoder
+    # costs ~38 ms per pair on CPU, so this is the single biggest latency knob in
+    # the system: 30 pairs is ~1.1 s before the model is even called. Day 14
+    # measures whether depth 30 buys anything over 20 or 15.
+    rerank_depth: int = Field(default=30, ge=1, le=200, alias="RERANK_DEPTH")
     reranker_model: str = Field(default="Xenova/ms-marco-MiniLM-L-6-v2", alias="RERANKER_MODEL")
     # Below this rerank score nothing is considered relevant enough to answer
     # from, and the LLM is never called. See the calibration note in
@@ -111,6 +119,47 @@ class Settings(BaseSettings):
     )
     llm_provider: str = Field(default="litellm", alias="LLM_PROVIDER")
 
+    # --- observability (Langfuse) ---------------------------------------------
+    langfuse_enabled: bool = Field(default=False, alias="LANGFUSE_ENABLED")
+    langfuse_public_key: str = Field(default="", alias="LANGFUSE_PUBLIC_KEY")
+    langfuse_secret_key: str = Field(default="", alias="LANGFUSE_SECRET_KEY")
+    # Note the region: Langfuse Cloud projects live in one of several hosts and a
+    # key from one returns 401 on another, with a message that blames the
+    # credentials rather than the host.
+    langfuse_host: str = Field(default="https://cloud.langfuse.com", alias="LANGFUSE_HOST")
+    # Fraction of chats traced. Errors are traced regardless - see
+    # app.core.observability.sampling.should_trace, which is the only place that
+    # decision is made.
+    langfuse_sample_rate: float = Field(default=1.0, ge=0.0, le=1.0, alias="LANGFUSE_SAMPLE_RATE")
+    # Whether question, context and answer text are sent at all. When true the
+    # text still passes through the mask first; when false only ids, scores,
+    # counts and timings leave the building.
+    langfuse_capture_content: bool = Field(default=False, alias="LANGFUSE_CAPTURE_CONTENT")
+    # Customers never get Langfuse access, so a trace link in the dashboard is a
+    # dead end for them and an information leak about our tooling. Dev only.
+    show_trace_links: bool = Field(default=False, alias="SHOW_TRACE_LINKS")
+
+    @property
+    def langfuse_active(self) -> bool:
+        """Tracing is on AND has somewhere to send to.
+
+        Checked in one place so that a half-configured environment degrades to
+        "no tracing" rather than to an exception on the first chat.
+        """
+        return bool(self.langfuse_enabled and self.langfuse_public_key and self.langfuse_secret_key)
+
+    # --- evaluation (day 13) ---------------------------------------------------
+    # The judge must be stronger than the model being judged, or it rubber-stamps
+    # its own failure modes. Kept separate from llm_model for exactly that reason.
+    eval_judge_model: str = Field(default="openai/gpt-4o-mini", alias="EVAL_JUDGE_MODEL")
+    eval_concurrency: int = Field(default=3, ge=1, le=16, alias="EVAL_CONCURRENCY")
+    # Whether the judged metrics are computed. Turned off per run (through a
+    # run's config_overrides) for the experiments that only need retrieval and
+    # the deterministic checks: the judge is four model calls per item and the
+    # dominant cost of a run, and a tuning sweep that changes retrieval does not
+    # need it on every arm.
+    eval_judge_enabled: bool = Field(default=True, alias="EVAL_JUDGE_ENABLED")
+
     # --- crawler -------------------------------------------------------------
     # An honest User-Agent. A crawler that hides what it is cannot be blocked by a
     # site that does not want it, which is not a position we want to be in.
@@ -123,6 +172,18 @@ class Settings(BaseSettings):
     crawler_allow_private_hosts: bool = Field(default=False, alias="CRAWLER_ALLOW_PRIVATE_HOSTS")
     # Ports the crawler may connect to. A non-standard port is usually an internal
     # service, so the default is the two web ports and nothing else.
+    # A NARROW exception to the SSRF guard: these exact hostnames may resolve to a
+    # private address. Everything else - every other host, every Playwright
+    # sub-request, every redirect to a different host - keeps the full rules.
+    #
+    # It exists because CRAWLER_ALLOW_PRIVATE_HOSTS is far too blunt for the one
+    # thing it was being reached for: crawling the bundled demo site over the
+    # compose network. That flag disables the guard for EVERY url a customer can
+    # submit, which turns the crawler into an internal port scanner; this names
+    # one host and leaves the guard standing everywhere else.
+    #
+    # Still refused in production by assert_crawler_config.
+    crawler_private_host_allowlist: str = Field(default="", alias="CRAWLER_PRIVATE_HOST_ALLOWLIST")
     crawler_allowed_ports: str = Field(default="80,443", alias="CRAWLER_ALLOWED_PORTS")
     crawler_connect_timeout: float = Field(default=5.0, alias="CRAWLER_CONNECT_TIMEOUT")
     crawler_read_timeout: float = Field(default=15.0, alias="CRAWLER_READ_TIMEOUT")
@@ -162,6 +223,17 @@ class Settings(BaseSettings):
                 ports.add(int(item))
         return frozenset(ports)
 
+    @cached_property
+    def crawler_private_hosts_set(self) -> frozenset[str]:
+        """The allowlist, normalised the same way validate_url normalises a host:
+        lower-cased and with any trailing dot removed, so "Demo-Site." and
+        "demo-site" are the same entry."""
+        return frozenset(
+            host.strip().rstrip(".").lower()
+            for host in self.crawler_private_host_allowlist.split(",")
+            if host.strip()
+        )
+
     @property
     def crawler_max_body_bytes(self) -> int:
         return self.crawler_max_body_mb * 1024 * 1024
@@ -190,21 +262,78 @@ def assert_crawler_config(settings: Settings) -> None:
     and an internal port scanner, so it fails loudly at boot rather than quietly
     at request time.
     """
-    if settings.crawler_allow_private_hosts and settings.env.strip().lower() in {
-        "production",
-        "prod",
-        "staging",
-    }:
+    protected = settings.env.strip().lower() in {"production", "prod", "staging"}
+    if not protected:
+        return
+
+    if settings.crawler_allow_private_hosts:
         raise UnsafeConfiguration(
             "CRAWLER_ALLOW_PRIVATE_HOSTS=true is not allowed when "
             f"ENV={settings.env!r}. It disables the SSRF guard and must only ever "
             "be set in a test environment."
         )
 
+    # The narrow allowlist is narrower, but it is still a hole in the guard, and a
+    # hostname that resolves privately in production is an internal service.
+    if settings.crawler_private_hosts_set:
+        raise UnsafeConfiguration(
+            "CRAWLER_PRIVATE_HOST_ALLOWLIST is not allowed when "
+            f"ENV={settings.env!r} (got "
+            f"{sorted(settings.crawler_private_hosts_set)}). It lets named hosts "
+            "resolve to private addresses and must only ever be set in "
+            "development or test."
+        )
+
 
 @lru_cache
-def get_settings() -> Settings:
+def _base_settings() -> Settings:
     """Cached Settings instance. pydantic-settings raises ValidationError (fail fast)
     if a required env var is missing, with a message naming the missing field(s).
     """
     return Settings()  # type: ignore[call-arg]
+
+
+# An evaluation run needs to answer questions under a DIFFERENT configuration -
+# rerank depth 15, say - without that leaking into the API process it shares with
+# live traffic. A ContextVar is the only mechanism that gets this right: it is
+# per-asyncio-task, so two eval runs with different overrides can be in flight at
+# once, and it is copied into threads by asyncio.to_thread, so the reranker sees
+# the same override as its caller. Mutating the cached Settings instead would
+# silently reconfigure every concurrent chat.
+_override: ContextVar[Settings | None] = ContextVar("settings_override", default=None)
+
+
+def get_settings() -> Settings:
+    """The active configuration: a run's override if one is set, else the base."""
+    return _override.get() or _base_settings()
+
+
+# Kept as an attribute of get_settings so that the thirty existing
+# `get_settings.cache_clear()` calls in the test suite keep working. The cache
+# moved to _base_settings when the override was introduced; the name callers use
+# did not need to.
+get_settings.cache_clear = _base_settings.cache_clear  # type: ignore[attr-defined]
+
+
+@contextmanager
+def settings_override(**values: Any) -> Iterator[Settings]:
+    """Applies configuration changes for the duration of the block.
+
+    Copies the base settings and replaces the named fields. Unknown field names
+    raise rather than being ignored: a typo in an experiment's overrides would
+    otherwise produce a run labelled "rerank depth 15" that silently used 30, and
+    the resulting number would go into a baseline.
+    """
+    base = get_settings()
+    unknown = set(values) - set(type(base).model_fields)
+    if unknown:
+        raise ValueError(f"unknown settings: {sorted(unknown)}")
+
+    # model_copy rather than a new Settings(): the override is expressed in field
+    # names, not environment aliases, and must not re-read the environment.
+    patched = base.model_copy(update=values)
+    token = _override.set(patched)
+    try:
+        yield patched
+    finally:
+        _override.reset(token)

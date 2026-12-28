@@ -86,10 +86,20 @@ class LLM(ABC):
 
     @abstractmethod
     async def complete(
-        self, messages: list[ChatMessage], *, max_tokens: int, temperature: float
+        self,
+        messages: list[ChatMessage],
+        *,
+        max_tokens: int,
+        temperature: float,
+        result: StreamResult | None = None,
     ) -> str:
         """A single non-streamed completion. Used for query condensing, where the
-        output is 20 tokens and streaming would only add overhead."""
+        output is 20 tokens and streaming would only add overhead.
+
+        `result` is filled with token usage when given. Evaluation runs make
+        thousands of these calls and have to report what they cost; a judge whose
+        spend is invisible is a judge nobody will run twice.
+        """
 
 
 def _estimate_tokens(text: str) -> int:
@@ -195,7 +205,12 @@ class LiteLLMClient(LLM):
         result.finished = True
 
     async def complete(
-        self, messages: list[ChatMessage], *, max_tokens: int, temperature: float
+        self,
+        messages: list[ChatMessage],
+        *,
+        max_tokens: int,
+        temperature: float,
+        result: StreamResult | None = None,
     ) -> str:
         import litellm
 
@@ -206,7 +221,24 @@ class LiteLLMClient(LLM):
         choices = getattr(response, "choices", None) or []
         if not choices:
             raise LLMError("llm_empty_response", "The chat model returned nothing.")
-        return str(choices[0].message.content or "").strip()
+        text = str(choices[0].message.content or "").strip()
+
+        if result is not None:
+            usage = getattr(response, "usage", None)
+            prompt_tokens = getattr(usage, "prompt_tokens", None)
+            completion_tokens = getattr(usage, "completion_tokens", None)
+            # Measured when the provider reports it, estimated otherwise - and
+            # the estimate is clearly named as one.
+            result.usage.tokens_in = (
+                int(prompt_tokens)
+                if prompt_tokens
+                else _estimate_tokens("".join(m.content for m in messages))
+            )
+            result.usage.tokens_out = (
+                int(completion_tokens) if completion_tokens else _estimate_tokens(text)
+            )
+            result.text = text
+        return text
 
 
 def _classify_llm_error(exc: Exception) -> LLMError:
@@ -255,11 +287,16 @@ class FakeLLM(LLM):
         text: str | None = None,
         model: str = "fake/chat",
         delay_s: float = 0.0,
+        completion: str | None = None,
     ) -> None:
         self._mode = mode
         self._text = text
         self._model = model
         self._delay_s = delay_s
+        # What complete() returns, when a test needs it to be something
+        # particular - the judge's JSON reply, for instance. None keeps the
+        # condensing behaviour the rest of the suite relies on.
+        self.completion = completion
         self.calls: list[list[ChatMessage]] = []
 
     @property
@@ -314,15 +351,30 @@ class FakeLLM(LLM):
         result.finished = True
 
     async def complete(
-        self, messages: list[ChatMessage], *, max_tokens: int, temperature: float
+        self,
+        messages: list[ChatMessage],
+        *,
+        max_tokens: int,
+        temperature: float,
+        result: StreamResult | None = None,
     ) -> str:
         self.calls.append(list(messages))
         if self._mode in ("error", "timeout"):
             raise LLMError("llm_unavailable", "The chat model is temporarily unavailable.")
-        # Condensing: echo the last user message, prefixed so a test can tell a
-        # condensed query from an original one.
-        last = next((m.content for m in reversed(messages) if m.role == "user"), "")
-        return f"condensed: {last}"
+        # A scripted reply, when a test needs this call to return something
+        # specific (the judge's JSON, for instance).
+        if self.completion is not None:
+            text = self.completion
+        else:
+            # Condensing: echo the last user message, prefixed so a test can tell
+            # a condensed query from an original one.
+            last = next((m.content for m in reversed(messages) if m.role == "user"), "")
+            text = f"condensed: {last}"
+        if result is not None:
+            result.usage.tokens_in = 10
+            result.usage.tokens_out = 5
+            result.text = text
+        return text
 
 
 def get_llm() -> LLM:

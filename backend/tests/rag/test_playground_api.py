@@ -118,7 +118,7 @@ def _parse_sse(body: str) -> list[tuple[str, dict[str, Any]]]:
     return events
 
 
-async def test_the_event_order_is_meta_tokens_final_done(
+async def test_the_event_order_is_meta_status_tokens_final_done(
     api: AsyncClient, origin_headers: dict[str, str], owner: dict[str, Any]
 ) -> None:
     bot_id = await _seed(owner)
@@ -140,8 +140,17 @@ async def test_the_event_order_is_meta_tokens_final_done(
     assert names[-1] == "done"
     assert "final" in names
     assert names.index("final") == len(names) - 2
-    assert all(name == "token" for name in names[1 : names.index("final")])
+    # Between meta and final there are only status and token frames.
+    assert set(names[1 : names.index("final")]) <= {"status", "token"}
     assert names.count("token") >= 1
+
+    # PART 0: the progress stages must all arrive BEFORE the first token, which
+    # is the whole point of them - they exist to fill the gap that embedding,
+    # retrieval and reranking leave before the model says anything.
+    first_token = names.index("token")
+    stages = [data["stage"] for name, data in events if name == "status"]
+    assert stages == ["searching", "reading", "writing"]
+    assert all(index < first_token for index, name in enumerate(names) if name == "status")
 
     meta = events[0][1]
     assert meta["conversation_id"] and meta["message_id"]

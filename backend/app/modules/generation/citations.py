@@ -59,6 +59,10 @@ class ValidatedAnswer:
     # chunk_ids the model actually cited, for message_sources.cited.
     cited_chunk_ids: list[str] = field(default_factory=list)
     changed: bool = False
+    # How many markers pointed at a source that did not exist. The number a
+    # model invents is the clearest signal that it is not reading the context,
+    # so it is counted rather than merely corrected.
+    markers_removed: int = 0
 
 
 def _is_fallback(text: str) -> bool:
@@ -106,7 +110,10 @@ def validate_citations(
 
     renumbering = {old: new for new, old in enumerate(order, start=1)}
 
+    removed = 0
+
     def _rewrite(match: re.Match[str]) -> str:
+        nonlocal removed
         kept = []
         for part in match.group(1).split(","):
             try:
@@ -115,6 +122,8 @@ def validate_citations(
                 continue
             if number in renumbering:
                 kept.append(renumbering[number])
+            else:
+                removed += 1
         if not kept:
             # Every number in this marker pointed at a source that does not
             # exist, so the marker goes entirely.
@@ -133,6 +142,7 @@ def validate_citations(
             answer_status="no_info",
             status_reason="uncited_answer",
             changed=True,
+            markers_removed=removed,
         )
 
     citations = []
@@ -164,4 +174,5 @@ def validate_citations(
         status_reason=None,
         cited_chunk_ids=cited_chunk_ids,
         changed=text != original,
+        markers_removed=removed,
     )

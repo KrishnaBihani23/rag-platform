@@ -24,6 +24,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.observability.chat import build_job_trace, finalise
 from app.core.tenancy import run_async_blocking, task_engine_session, tenant_session
 from app.modules.ingestion.crawler.build import build_documents
 from app.modules.ingestion.crawler.crawl import PageRecord, crawl_site
@@ -90,6 +91,7 @@ def _page_to_row(page: PageRecord, tenant_id: UUID, job_id: UUID, source_id: UUI
 async def _run_crawl(tenant_id: UUID, source_id: UUID, job_id: UUID) -> dict[str, Any]:
     config = get_settings()
     log = logger.bind(tenant_id=str(tenant_id), source_id=str(source_id), job_id=str(job_id))
+    trace = build_job_trace(kind="crawl", tenant_id=tenant_id, job_id=job_id, source_id=source_id)
 
     async with task_engine_session() as factory:
 
@@ -130,8 +132,22 @@ async def _run_crawl(tenant_id: UUID, source_id: UUID, job_id: UUID) -> dict[str
 
         log.info("crawl_started", start_url=start_url, max_pages=max_pages)
 
+        # ONE trace for the whole crawl, with a span per phase - never one per
+        # page. A 200-page crawl is one unit of work a human cares about; per-page
+        # spans would multiply the billable units by 200 and bury the question
+        # anyone actually asks. The per-page detail is in crawl_pages, which is
+        # queryable and free.
+        trace.metadata.update({"start_url": start_url, "max_pages": max_pages, "kb_id": str(kb_id)})
+
         # --- phase 1 -----------------------------------------------------
-        outcome = await crawl_site(scope, max_pages, settings=config, is_cancelled=cancelled)
+        with trace.observe("crawl") as step:
+            outcome = await crawl_site(scope, max_pages, settings=config, is_cancelled=cancelled)
+            step.set(
+                pages_seen=len(outcome.pages),
+                fetched=sum(1 for p in outcome.pages if p.status == "fetched"),
+                failed=sum(1 for p in outcome.pages if p.status == "failed"),
+                skipped=sum(1 for p in outcome.pages if p.status == "skipped"),
+            )
 
         # --- persist the ledger -------------------------------------------
         async with tenant_session(tenant_id, session_factory=factory) as session:
@@ -141,15 +157,27 @@ async def _run_crawl(tenant_id: UUID, source_id: UUID, job_id: UUID) -> dict[str
 
         # --- phase 2 ------------------------------------------------------
         embedder = resolve_embedder()
-        build_stats = await build_documents(
-            factory,
-            tenant_id=tenant_id,
-            kb_id=kb_id,
-            source_id=source_id,
-            pages=outcome.pages,
-            embedder=embedder,
-            is_cancelled=cancelled,
-        )
+        with trace.observe("build") as step:
+            build_stats = await build_documents(
+                factory,
+                tenant_id=tenant_id,
+                kb_id=kb_id,
+                source_id=source_id,
+                pages=outcome.pages,
+                embedder=embedder,
+                is_cancelled=cancelled,
+            )
+            step.set(
+                documents_indexed=build_stats.documents_indexed,
+                documents_unchanged=build_stats.documents_unchanged,
+                duplicates=build_stats.duplicates,
+                chunks=build_stats.chunks,
+                embedded_tokens=build_stats.embedded_tokens,
+                boilerplate_blocks_removed=build_stats.boilerplate_blocks_removed,
+                build_ms=build_stats.build_ms,
+                embed_ms=build_stats.embed_ms,
+                model=embedder.model_name,
+            )
 
         # --- update the ledger with what the build decided -------------------
         async with tenant_session(tenant_id, session_factory=factory) as session:
@@ -222,6 +250,12 @@ async def _run_crawl(tenant_id: UUID, source_id: UUID, job_id: UUID) -> dict[str
             status=status,
             **{k: v for k, v in stats.items() if isinstance(v, int)},
         )
+        trace.metadata.update(
+            {"status": status, **{k: v for k, v in stats.items() if isinstance(v, int)}}
+        )
+        if status == "failed" and trace.observations:
+            trace.observations[-1].fail(error or "crawl_failed")
+        finalise(trace)
         return {"status": status, **stats}
 
 

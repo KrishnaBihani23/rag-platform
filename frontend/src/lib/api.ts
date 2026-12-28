@@ -308,6 +308,104 @@ export interface UploadAccepted {
   status: string;
 }
 
+// --- evaluation ---------------------------------------------------------------
+
+export interface EvalDataset {
+  id: string;
+  kb_id: string;
+  name: string;
+  origin: 'generated' | 'manual' | 'mixed';
+  created_at: string;
+  item_count: number;
+  approved_count: number;
+}
+
+export interface EvalItem {
+  id: string;
+  dataset_id: string;
+  question: string;
+  reference_answer: string | null;
+  kind: 'answerable' | 'unanswerable';
+  language: 'en' | 'hinglish' | 'hi';
+  ref_document_id: string | null;
+  ref_quote: string | null;
+  approved: boolean;
+  origin: 'generated' | 'manual';
+  created_at: string;
+}
+
+export interface EvalItemPatch {
+  question: string;
+  reference_answer: string | null;
+  kind: EvalItem['kind'];
+  language: EvalItem['language'];
+  ref_quote: string | null;
+  approved: boolean;
+}
+
+export interface EvalItemCreate {
+  question: string;
+  reference_answer?: string | null;
+  kind?: EvalItem['kind'];
+  language?: EvalItem['language'];
+  ref_quote?: string | null;
+  approved?: boolean;
+}
+
+/** One scored question within a run. */
+export interface EvalResultRow {
+  item_id: string;
+  question: string;
+  kind: EvalItem['kind'];
+  language: EvalItem['language'];
+  reference_answer: string | null;
+  answer: string | null;
+  answer_status: string | null;
+  hit_rank_fused: number | null;
+  hit_rank_reranked: number | null;
+  metrics: Record<string, unknown>;
+  first_token_ms: number | null;
+  total_ms: number | null;
+  tokens_in: number | null;
+  tokens_out: number | null;
+  cost_inr: number;
+  retrieved: Record<string, unknown>[];
+}
+
+export interface EvalRun {
+  id: string;
+  dataset_id: string;
+  label: string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  config: Record<string, unknown>;
+  git_sha: string | null;
+  /** Flat metric names ("reranked.hit@5") plus nested `counts` and `latency`. */
+  metrics: Record<string, unknown>;
+  cost_inr: number;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+  results: EvalResultRow[];
+}
+
+export interface EvalComparison {
+  a: { id: string; label: string; status: string };
+  b: { id: string; label: string; status: string };
+  deltas: { metric: string; a: number | null; b: number | null; delta: number | null }[];
+  regressions: EvalItemChange[];
+  improvements: EvalItemChange[];
+  counts: { regressions: number; improvements: number };
+}
+
+export interface EvalItemChange {
+  item_id: string;
+  question: string;
+  a_answer: string;
+  b_answer: string;
+  a_status: string | null;
+  b_status: string | null;
+}
+
 // --- playground -------------------------------------------------------------
 
 export type AnswerStatus = 'answered' | 'no_info' | 'smalltalk' | 'error' | 'blocked';
@@ -329,6 +427,9 @@ export interface AnswerSource {
   document_id: string | null;
   title: string | null;
   url: string | null;
+  heading_path: string | null;
+  filename: string | null;
+  snippet: string | null;
   rank: number;
   dense_score: number | null;
   keyword_score: number | null;
@@ -349,13 +450,18 @@ export interface ChatMessageRecord {
   tokens_in: number | null;
   tokens_out: number | null;
   cost_inr: number | null;
+  /** The model's own time to first token. */
   ttft_ms: number | null;
+  /** Request received to first token sent: what the user actually waited. */
+  first_token_ms: number | null;
   total_ms: number | null;
   embed_ms: number | null;
   retrieval_ms: number | null;
   rerank_ms: number | null;
   llm_ms: number | null;
   embed_cache_hit: boolean | null;
+  /** The knobs behind this answer, so an old answer can be read in context. */
+  config_snapshot: Record<string, unknown>;
   created_at: string;
   citations: Citation[];
   sources: AnswerSource[];
@@ -499,4 +605,30 @@ export const api = {
       method: 'POST',
       body: { query },
     }),
+
+  // --- evaluation (owner/admin) ---
+  evalDatasets: (kbId: string) =>
+    apiRequest<EvalDataset[]>(`/knowledge-bases/${kbId}/eval/datasets`),
+  generateEvalDataset: (kbId: string, body: { n_answerable: number; n_unanswerable: number }) =>
+    apiRequest<{ id: string; status: string }>(
+      `/knowledge-bases/${kbId}/eval/datasets/generate`,
+      { method: 'POST', body },
+    ),
+  evalItems: (datasetId: string) =>
+    apiRequest<EvalItem[]>(`/eval/datasets/${datasetId}/items`),
+  updateEvalItem: (itemId: string, body: Partial<EvalItemPatch>) =>
+    apiRequest<EvalItem>(`/eval/items/${itemId}`, { method: 'PATCH', body }),
+  createEvalItem: (datasetId: string, body: EvalItemCreate) =>
+    apiRequest<EvalItem>(`/eval/datasets/${datasetId}/items`, { method: 'POST', body }),
+  evalRuns: (datasetId?: string) =>
+    apiRequest<EvalRun[]>(`/eval/runs${datasetId ? `?dataset_id=${datasetId}` : ''}`),
+  createEvalRun: (body: {
+    dataset_id: string;
+    label: string;
+    config_overrides?: Record<string, unknown>;
+    approved_only?: boolean;
+  }) => apiRequest<{ id: string; status: string }>('/eval/runs', { method: 'POST', body }),
+  evalRun: (runId: string) => apiRequest<EvalRun>(`/eval/runs/${runId}`),
+  compareEvalRuns: (a: string, b: string) =>
+    apiRequest<EvalComparison>(`/eval/runs/compare?a=${a}&b=${b}`),
 };

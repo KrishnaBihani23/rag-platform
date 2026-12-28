@@ -60,7 +60,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         except Exception as exc:  # noqa: BLE001 - never fatal
             logger.warning("embedder_preload_failed", error=str(exc))
 
-    yield
+    try:
+        yield
+    finally:
+        # Traces are buffered and sent in the background, so a process that
+        # exits without draining loses the traces for the last requests of every
+        # deploy - which are exactly the ones a rollback decision needs.
+        from app.core.observability.exporter import flush_traces
+
+        await asyncio.to_thread(flush_traces)
 
 
 def create_app() -> FastAPI:

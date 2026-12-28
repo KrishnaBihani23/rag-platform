@@ -14,6 +14,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import TIMESTAMP, ForeignKey, ForeignKeyConstraint, Numeric
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -61,7 +62,12 @@ class Message(UUIDPKMixin, TimestampMixin, Base):
     tokens_in: Mapped[int | None]
     tokens_out: Mapped[int | None]
     cost_inr: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    # The model's own time to first token.
     ttft_ms: Mapped[int | None]
+    # Request received -> first token sent to the client. Always >= ttft_ms,
+    # because it includes embedding, retrieval and reranking as well. This is the
+    # number a user would recognise as "how long before it started answering".
+    first_token_ms: Mapped[int | None]
     total_ms: Mapped[int | None]
     embed_ms: Mapped[int | None]
     retrieval_ms: Mapped[int | None]
@@ -70,6 +76,12 @@ class Message(UUIDPKMixin, TimestampMixin, Base):
     embed_cache_hit: Mapped[bool | None]
     langfuse_trace_id: Mapped[str | None]
     feedback: Mapped[str | None]
+    # The knobs that produced this answer, so it can be re-judged later against a
+    # config that has since changed. See generation.snapshot.config_snapshot.
+    # default= (not server_default) so the ORM omits the column rather than
+    # sending an explicit NULL into a NOT NULL column - the same bug class that
+    # bit crawl_config and ingestion_jobs.cancel_requested.
+    config_snapshot: Mapped[dict[str, object]] = mapped_column(JSONB, default=dict)
 
 
 class MessageSource(UUIDPKMixin, TimestampMixin, Base):
@@ -95,6 +107,12 @@ class MessageSource(UUIDPKMixin, TimestampMixin, Base):
     document_id: Mapped[uuid.UUID | None]
     title_snapshot: Mapped[str | None]
     url_snapshot: Mapped[str | None]
+    heading_path_snapshot: Mapped[str | None]
+    filename_snapshot: Mapped[str | None]
+    # A short extract, so a human reading the retrieval record can see what the
+    # chunk actually said without looking it up - and can still see it after the
+    # chunk has been re-indexed away.
+    text_snippet: Mapped[str | None]
     rank: Mapped[int]
     dense_score: Mapped[float | None]
     keyword_score: Mapped[float | None]

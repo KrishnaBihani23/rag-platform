@@ -70,6 +70,18 @@ dependencies = [
     # deliberately: PyTorch is ~800 MB of wheel for one 22 MB model we only ever
     # run forwards on CPU.
     "fastembed==0.5.1",
+    # --- observability (day 12) ---
+    # Langfuse's OpenTelemetry-based SDK. Instrumented manually rather than via
+    # litellm's own Langfuse callback, which would produce a second, flatter
+    # trace per request and double the billable units for no extra information.
+    "langfuse==5.3.0",
+    # --- evaluation (day 13) ---
+    # RAGAS (0.4.4) was resolved and then deliberately NOT adopted. It pulls 54
+    # transitive packages - the whole langchain stack, datasets, pandas, pyarrow,
+    # instructor, scikit-network - for four metrics that are four LLM-judge
+    # prompts. The four metrics are implemented directly in
+    # app/modules/evaluation/judge.py instead. See the day 13 notes in that
+    # module for the full reasoning.
 ]
 
 [dependency-groups]

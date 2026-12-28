@@ -37,6 +37,11 @@ from app.modules.retrieval.hybrid import Candidate
 APP_DATABASE_URL = os.environ.get("DATABASE_URL", "")
 
 _TABLES = (
+    # Children before parents: these are truncated in order.
+    "eval_results",
+    "eval_runs",
+    "eval_items",
+    "eval_datasets",
     "message_sources",
     "messages",
     "conversations",
@@ -63,6 +68,13 @@ def _wants_database(request: pytest.FixtureRequest) -> bool:
 @pytest.fixture(autouse=True)
 def _rag_settings(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
     monkeypatch.setenv("ENV", "test")
+    # Tracing OFF by default for every test. Without this the suite ships real
+    # traces to Langfuse Cloud - the evaluation tests did exactly that once, and
+    # a test run that calls a third-party service is a test run that can fail
+    # because someone else's service is down, and that quietly spends the
+    # project's trace quota. The tests that DO exercise tracing install a
+    # MemoryExporter and turn it back on themselves.
+    monkeypatch.setenv("LANGFUSE_ENABLED", "false")
     monkeypatch.setenv("EMBEDDER", "fake")
     # Never a real model in the default suite: FakeLLM is injected explicitly, and
     # this makes an accidental real call fail loudly rather than quietly cost money.

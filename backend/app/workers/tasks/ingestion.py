@@ -23,6 +23,7 @@ from uuid import UUID
 import structlog
 from celery import Task
 
+from app.core.observability.chat import build_job_trace, finalise
 from app.core.tenancy import run_async_blocking, task_engine_session, tenant_session
 from app.modules.ingestion.embedding import TransientEmbeddingError
 from app.modules.ingestion.pipeline import (
@@ -50,6 +51,12 @@ RETRY_BACKOFF_SECONDS = 30
 async def _process(tenant_id: UUID, document_id: UUID, job_id: UUID) -> dict[str, Any]:
     log = logger.bind(tenant_id=str(tenant_id), document_id=str(document_id), job_id=str(job_id))
     stats = JobStats()
+    trace = build_job_trace(
+        kind="file",
+        tenant_id=tenant_id,
+        job_id=job_id,
+        document_id=document_id,
+    )
 
     async with task_engine_session() as factory:
         # --- transaction 1: claim the job ------------------------------------
@@ -65,6 +72,24 @@ async def _process(tenant_id: UUID, document_id: UUID, job_id: UUID) -> dict[str
             extracted, chunks, config = await asyncio.to_thread(
                 extract_and_chunk, context, storage, stats
             )
+            # Two stages from one threaded call: both are timed inside it, and
+            # taking those measurements is more honest than wrapping the pair and
+            # reporting one merged number.
+            trace.record_stage(
+                "extract",
+                stats.timings.extract_ms,
+                pages=stats.pages,
+                blocks=stats.blocks,
+                characters=stats.characters,
+                kind=context.kind,
+            )
+            trace.record_stage(
+                "chunk",
+                stats.timings.chunk_ms,
+                chunks=stats.chunks,
+                target_tokens=config.target_tokens,
+                contextual_header=config.contextual_header,
+            )
             log.info(
                 "ingestion_extracted",
                 pages=stats.pages,
@@ -77,6 +102,13 @@ async def _process(tenant_id: UUID, document_id: UUID, job_id: UUID) -> dict[str
 
             title = extracted.title or context.title
             vectors = await asyncio.to_thread(embed_chunks, chunks, title, config, embedder, stats)
+            trace.record_stage(
+                "embed",
+                stats.timings.embed_ms,
+                chunks=len(vectors),
+                embedded_tokens=stats.embedded_tokens,
+                model=embedder.model_name,
+            )
             log.info(
                 "ingestion_embedded",
                 chunks=len(vectors),
@@ -86,18 +118,20 @@ async def _process(tenant_id: UUID, document_id: UUID, job_id: UUID) -> dict[str
             )
 
             # --- transaction 2: swap the chunks in, atomically ---------------
-            async with tenant_session(tenant_id, session_factory=factory) as session:
-                await index_chunks(
-                    session,
-                    tenant_id=tenant_id,
-                    context=context,
-                    chunks=chunks,
-                    vectors=vectors,
-                    embedder=embedder,
-                    source_type="file",
-                    stats=stats,
-                )
-                await mark_success(session, job_id=job_id, document_id=document_id, stats=stats)
+            with trace.observe("index") as step:
+                async with tenant_session(tenant_id, session_factory=factory) as session:
+                    await index_chunks(
+                        session,
+                        tenant_id=tenant_id,
+                        context=context,
+                        chunks=chunks,
+                        vectors=vectors,
+                        embedder=embedder,
+                        source_type="file",
+                        stats=stats,
+                    )
+                    await mark_success(session, job_id=job_id, document_id=document_id, stats=stats)
+                step.set(indexed_chunks=stats.chunks, index_version=context.index_version)
 
         except PipelineError as exc:
             # --- transaction 3: record a permanent failure -------------------
@@ -111,9 +145,18 @@ async def _process(tenant_id: UUID, document_id: UUID, job_id: UUID) -> dict[str
                     stats=stats,
                 )
             log.warning("ingestion_failed", error_code=exc.code)
+            # Recorded on the stage that broke: with the stages already in the
+            # trace, "extraction failed" and "indexing failed" are one glance
+            # apart instead of both being a red job.
+            failed = trace.observations[-1] if trace.observations else trace.start("extract")
+            failed.fail(exc.code, exc.message)
+            trace.metadata.update(stats.as_dict())
+            finalise(trace)
             return {"status": "failed", "error_code": exc.code, **stats.as_dict()}
 
     log.info("ingestion_succeeded", **stats.timings.as_dict())
+    trace.metadata.update(stats.as_dict())
+    finalise(trace)
     return {"status": "indexed", **stats.as_dict()}
 
 

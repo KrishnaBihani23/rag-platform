@@ -25,9 +25,18 @@ import type {
   SearchDebugResult,
 } from '@/lib/api';
 import { streamChat } from '@/lib/chatStream';
+import type { ChatStage } from '@/lib/chatStream';
 import { cn } from '@/lib/utils';
 
 const MAX_MESSAGE_CHARS = 1000;
+
+/** Plain words for each stage. "Reading" covers reranking, which is the slowest
+ *  step and the one that most needs a label the user can understand. */
+const STAGE_LABELS: Record<ChatStage, string> = {
+  searching: 'Searching your documents…',
+  reading: 'Reading the most relevant parts…',
+  writing: 'Writing the answer…',
+};
 
 interface Turn {
   id: string;
@@ -37,6 +46,8 @@ interface Turn {
   statusReason?: string | null;
   citations?: Citation[];
   streaming?: boolean;
+  /** The stage the server last reported, shown until the first token arrives. */
+  stage?: ChatStage;
   /** Filled in after the answer lands, for the "how this was made" panel. */
   record?: ChatMessageRecord;
 }
@@ -115,9 +126,13 @@ function CitationCards({ citations }: { citations: Citation[] }) {
 /** Owner/admin only: what produced this answer, and what it cost. */
 function HowThisWasMade({ record }: { record: ChatMessageRecord }) {
   const [open, setOpen] = useState(false);
+  const usedCount = record.sources.filter((source) => source.in_context).length;
 
   const timings: [string, number | null][] = [
-    ['First word', record.ttft_ms],
+    // first_token_ms is what the user waited; ttft_ms is only the model's share
+    // of it. Showing both makes the difference - our own pre-work - visible.
+    ['First word (user)', record.first_token_ms],
+    ['First word (model)', record.ttft_ms],
     ['Total', record.total_ms],
     ['Question embedding', record.embed_ms],
     ['Search', record.retrieval_ms],
@@ -188,17 +203,46 @@ function HowThisWasMade({ record }: { record: ChatMessageRecord }) {
 
           {record.sources.length > 0 && (
             <div>
-              <p className="font-medium">Pieces considered ({record.sources.length})</p>
-              <ul className="mt-1 space-y-1">
+              <p className="font-medium">
+                Pieces considered ({record.sources.length})
+                {usedCount < record.sources.length && (
+                  <span className="ml-1 font-normal text-muted-foreground">
+                    — {usedCount} used, {record.sources.length - usedCount} not
+                  </span>
+                )}
+              </p>
+              <ul className="mt-1 space-y-1.5">
                 {record.sources.map((source) => (
-                  <li key={source.chunk_id} className="flex items-start justify-between gap-2">
-                    <span className="min-w-0 truncate text-muted-foreground">
-                      #{source.rank} {source.title ?? source.url ?? source.chunk_id}
-                    </span>
-                    <span className="shrink-0 tabular-nums">
-                      {source.rerank_score !== null ? source.rerank_score.toFixed(2) : '-'}
-                      {source.cited ? ' · cited' : source.in_context ? ' · in context' : ''}
-                    </span>
+                  <li
+                    key={source.chunk_id}
+                    className={cn(
+                      'rounded border border-border px-2 py-1.5',
+                      // The near misses are dimmed rather than hidden: they are
+                      // the answer to "why was the right chunk not used?".
+                      !source.in_context && 'opacity-60',
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="min-w-0 truncate">
+                        #{source.rank}{' '}
+                        {source.heading_path ??
+                          source.title ??
+                          source.filename ??
+                          source.url ??
+                          source.chunk_id}
+                      </span>
+                      <span className="shrink-0 tabular-nums">
+                        {source.rerank_score !== null ? source.rerank_score.toFixed(2) : '-'}
+                        {source.cited
+                          ? ' · cited'
+                          : source.in_context
+                            ? ' · in context'
+                            : ' · not used'}
+                      </span>
+                    </div>
+                    {source.snippet && (
+                      <p className="mt-0.5 line-clamp-2 text-muted-foreground">{source.snippet}</p>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -289,6 +333,11 @@ function ChatPanel({
           onMeta: (meta) => {
             if (!conversationId) onConversationStarted(meta.conversation_id);
           },
+          onStatus: (stage) => {
+            setTurns((current) =>
+              current.map((turn) => (turn.id === assistantTurn.id ? { ...turn, stage } : turn)),
+            );
+          },
           onToken: (text) => {
             setTurns((current) =>
               current.map((turn) =>
@@ -370,12 +419,19 @@ function ChatPanel({
                     <StatusBadge status={turn.status} reason={turn.statusReason} />
                   </div>
                 )}
-                <p className="whitespace-pre-wrap text-sm">
-                  {turn.text}
-                  {turn.streaming && (
-                    <Loader2 className="ml-1 inline h-3 w-3 animate-spin align-middle" />
-                  )}
-                </p>
+                {turn.streaming && !turn.text && turn.stage ? (
+                  <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    {STAGE_LABELS[turn.stage]}
+                  </p>
+                ) : (
+                  <p className="whitespace-pre-wrap text-sm">
+                    {turn.text}
+                    {turn.streaming && (
+                      <Loader2 className="ml-1 inline h-3 w-3 animate-spin align-middle" />
+                    )}
+                  </p>
+                )}
                 {turn.citations && <CitationCards citations={turn.citations} />}
                 {canDebug && turn.record && <HowThisWasMade record={turn.record} />}
               </div>

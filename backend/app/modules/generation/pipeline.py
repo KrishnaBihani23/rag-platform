@@ -8,6 +8,7 @@ can share behaviour rather than drift apart.
 The event sequence is:
 
     meta   {conversation_id, message_id}
+    status {stage}           zero or more: searching -> reading -> writing
     token  {text}            zero or more
     final  {answer, citations, answer_status, ...}
     done   {}
@@ -15,6 +16,12 @@ The event sequence is:
 or, on failure:
 
     meta, error {code, message}, done
+
+`status` events exist because the work before the first token is not fast: the
+embedding, both searches and the cross-encoder together run to well over a
+second, and a user staring at an idle box assumes the thing is broken. They carry
+a coarse stage name rather than a percentage - a fake progress bar is worse than
+an honest label.
 
 `final` exists separately from the tokens because the answer the user keeps is
 not necessarily the answer that was streamed: citation validation can renumber
@@ -41,6 +48,8 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.observability.chat import build_chat_trace, finalise
+from app.core.observability.trace import RequestTrace
 from app.core.tenancy import SessionFactory, tenant_session
 from app.modules.generation.citations import (
     FALLBACK_ANSWER,
@@ -53,12 +62,21 @@ from app.modules.generation.llm import LLM, ChatMessage, LLMError, StreamResult
 from app.modules.generation.models import Conversation, Message, MessageSource
 from app.modules.generation.prompt import PROMPT_VERSION, render_answer_prompt
 from app.modules.generation.smalltalk import detect_smalltalk
+from app.modules.generation.snapshot import RuntimeFacts, config_snapshot
 from app.modules.ingestion.embedding import Embedder
 from app.modules.retrieval.cache import get_cached_query_embedding, store_query_embedding
 from app.modules.retrieval.hybrid import Candidate, RetrievalResult, hybrid_search
 from app.modules.retrieval.rerank import Reranker
 
 logger = structlog.get_logger(__name__)
+
+# How many retrieved-but-unused candidates are kept per answer, for answering
+# "why was the right chunk not used?".
+MAX_NEAR_MISS_SOURCES = 10
+
+# How much of a chunk's text is snapshotted onto its message_sources row. Enough
+# to recognise the chunk; not so much that history duplicates the corpus.
+SNIPPET_CHARS = 300
 
 
 @dataclass
@@ -90,7 +108,14 @@ class Timings:
     retrieval_ms: int = 0
     rerank_ms: int = 0
     llm_ms: int = 0
+    # The MODEL's time to first token: measured from when the request to the
+    # provider went out.
     ttft_ms: int | None = None
+    # The USER's time to first token: measured from when we accepted the request.
+    # Always the larger of the two, because embedding, retrieval and reranking all
+    # happen before the model is called at all - on this stack that is well over a
+    # second. Reporting only ttft_ms overstates how responsive the product feels.
+    first_token_ms: int | None = None
     total_ms: int = 0
 
 
@@ -98,6 +123,36 @@ class Timings:
 class AnswerEvent:
     type: str
     data: dict[str, Any]
+
+
+@dataclass
+class PipelineCapture:
+    """The retrieval behind one answer, for an evaluation run.
+
+    Evaluation needs the ranked lists WITH their chunk texts, because ground
+    truth is matched by quote containment rather than by chunk id. The trace
+    carries ids and scores but deliberately not texts - sending the corpus to a
+    tracing vendor on every answer is not a trade worth making - so this exists
+    as a separate, in-process channel.
+
+    Not filled unless asked for, so a live chat pays nothing for it.
+    """
+
+    retrieval: RetrievalResult | None = None
+    reranked: list[Candidate] = field(default_factory=list)
+    context: BuiltContext | None = None
+    timings: Timings | None = None
+    tokens_in: int = 0
+    tokens_out: int = 0
+    answer_status: str | None = None
+    status_reason: str | None = None
+    answer: str = ""
+    citations: int = 0
+    embed_cache_hit: bool | None = None
+
+    @property
+    def context_texts(self) -> list[str]:
+        return [c.text for c in self.context.candidates] if self.context else []
 
 
 def _cost_inr(tokens_in: int, tokens_out: int) -> Decimal:
@@ -198,29 +253,121 @@ async def answer_question(
     embedder: Embedder,
     reranker: Reranker,
     llm: LLM,
+    trace: RequestTrace | None = None,
+    persist: bool = True,
+    capture: PipelineCapture | None = None,
 ) -> AsyncIterator[AnswerEvent]:
     """Answers one question, yielding events as it goes.
 
     Takes a session FACTORY, not a session: the work spans several transactions
     and a long LLM stream, and holding one open across a network call to a model
     would pin a database connection for the whole answer.
+
+    `trace` records what each stage did. It is built here when not supplied, is a
+    plain in-memory dataclass, and is exported - if the sampling rule keeps it -
+    only once the answer has already reached the user. See
+    app.core.observability.trace for why nothing calls a tracing SDK inline.
+
+    `persist` is turned off by evaluation runs, which call this thousands of
+    times and must not fill a customer's conversation history with test
+    questions. Everything else behaves identically, so an eval measures the real
+    pipeline rather than a copy of it.
     """
     settings = get_settings()
     started = time.monotonic()
     timings = Timings()
     log = logger.bind(tenant_id=str(tenant_id), bot_id=str(bot.bot_id), channel=channel)
 
-    # --- conversation and the user's turn -----------------------------
-    async with tenant_session(tenant_id, user_id, session_factory=session_factory) as session:
-        conversation_id = await _open_conversation(
-            session,
-            tenant_id=tenant_id,
-            bot=bot,
-            channel=channel,
-            conversation_id=conversation_id,
-            visitor_id=visitor_id,
+    def snapshot(*, keyword_fallback_used: bool = False) -> dict[str, Any]:
+        """The config behind this answer. Built per call rather than once at
+        import so a config override applied for one eval run is reflected."""
+        return config_snapshot(
+            RuntimeFacts(
+                index_version=bot.index_version,
+                keyword_fallback_used=keyword_fallback_used,
+                reranker_name=reranker.model_name,
+            ),
+            settings,
         )
-        history = await _load_history(session, conversation_id, settings.rag_history_turns)
+
+    def mark_first_token() -> None:
+        """Stamps the user-visible latency the first time a token goes out."""
+        if timings.first_token_ms is None:
+            timings.first_token_ms = int((time.monotonic() - started) * 1000)
+
+    record = trace or build_chat_trace(
+        tenant_id=tenant_id,
+        bot_id=bot.bot_id,
+        channel=channel,
+        conversation_id=conversation_id,
+        user_id=user_id,
+        visitor_id=visitor_id,
+        config=snapshot(),
+    )
+
+    async def send_trace() -> None:
+        """Ends the trace, sends it if it is being kept, and records its id.
+
+        The id can only be written AFTER the export, because Langfuse assigns it
+        there. One extra UPDATE per traced answer, and only when tracing is on.
+        """
+        finalise(record)
+        if not persist or not record.trace_id:
+            return
+        async with tenant_session(tenant_id, user_id, session_factory=session_factory) as session:
+            await session.execute(
+                update(Message)
+                .where(Message.id == assistant_message_id)
+                .values(langfuse_trace_id=record.trace_id)
+            )
+
+    async def save(**kwargs: Any) -> None:
+        """Writes the turn, unless this is an eval run.
+
+        Routed through one function so that `persist=False` cannot be honoured in
+        four places and forgotten in the fifth - which would mean an eval run
+        quietly writing into a customer's history.
+        """
+        if not persist:
+            return
+        with record.observe("persist"):
+            await _persist(
+                session_factory,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                user_message_id=user_message_id,
+                assistant_message_id=assistant_message_id,
+                user_message=user_message,
+                **kwargs,
+            )
+
+    # --- conversation and the user's turn -----------------------------
+    if persist:
+        async with tenant_session(tenant_id, user_id, session_factory=session_factory) as session:
+            conversation_id = await _open_conversation(
+                session,
+                tenant_id=tenant_id,
+                bot=bot,
+                channel=channel,
+                conversation_id=conversation_id,
+                visitor_id=visitor_id,
+            )
+            history = await _load_history(session, conversation_id, settings.rag_history_turns)
+    else:
+        # An evaluation run. Opening a conversation here would write a row before
+        # the persist guard is ever consulted, which is how forty test questions
+        # end up in a customer's history - so the id is synthesised instead and
+        # nothing is written. There is no history to load either: each eval item
+        # is a standalone question by construction.
+        conversation_id = conversation_id or uuid4()
+        history = []
+
+    # Set now rather than at build time: a new conversation has no id until the
+    # row exists, and session_id is what makes a multi-turn exchange read as one
+    # thread rather than as unrelated requests.
+    record.session_id = str(conversation_id)
+    record.input = user_message
 
     user_message_id = uuid4()
     assistant_message_id = uuid4()
@@ -234,17 +381,14 @@ async def answer_question(
     )
 
     # --- smalltalk: no retrieval, no model ------------------------------
-    smalltalk = detect_smalltalk(user_message, bot.config)
+    with record.observe("smalltalk_check") as step:
+        smalltalk = detect_smalltalk(user_message, bot.config)
+        step.set(matched=smalltalk is not None, kind=smalltalk.kind if smalltalk else None)
+
     if smalltalk is not None:
+        mark_first_token()
         timings.total_ms = int((time.monotonic() - started) * 1000)
-        await _persist(
-            session_factory,
-            tenant_id=tenant_id,
-            user_id=user_id,
-            conversation_id=conversation_id,
-            user_message_id=user_message_id,
-            assistant_message_id=assistant_message_id,
-            user_message=user_message,
+        await save(
             condensed_query=None,
             answer=ValidatedAnswer(text=smalltalk.reply, answer_status="smalltalk"),
             context=BuiltContext(),
@@ -256,8 +400,14 @@ async def answer_question(
             tokens_out=0,
             embed_cache_hit=None,
             status_reason=smalltalk.kind,
+            config=snapshot(),
         )
-        log.info("answer_smalltalk", kind=smalltalk.kind, total_ms=timings.total_ms)
+        log.info(
+            "answer_smalltalk",
+            kind=smalltalk.kind,
+            total_ms=timings.total_ms,
+            first_token_ms=timings.first_token_ms,
+        )
         yield AnswerEvent("token", {"text": smalltalk.reply})
         yield AnswerEvent(
             "final",
@@ -268,20 +418,55 @@ async def answer_question(
                 "message_id": str(assistant_message_id),
             },
         )
+        if capture is not None:
+            capture.answer = smalltalk.reply
+            capture.answer_status = "smalltalk"
+            capture.status_reason = smalltalk.kind
+            capture.timings = timings
+        record.output = smalltalk.reply
+        record.metadata["answer_status"] = "smalltalk"
+        await send_trace()
         yield AnswerEvent("done", {})
         return
 
+    # The stages are emitted before the work, not after, so the UI shows a label
+    # for the thing currently running rather than the thing just finished.
+    yield AnswerEvent("status", {"stage": "searching"})
+
     # --- condense a follow-up ------------------------------------------
-    condensed = await condense_question(
-        llm, history, user_message, turns=settings.rag_history_turns
-    )
+    # A generation, not a span: it is a model call, Langfuse bills and displays
+    # those differently, and it is the cheapest thing to forget when wondering
+    # where the tokens went.
+    if history:
+        with record.generation("condense") as step:
+            condensed = await condense_question(
+                llm, history, user_message, turns=settings.rag_history_turns
+            )
+            step.set(
+                model=llm.model_name,
+                input=user_message,
+                output=condensed,
+                rewritten=bool(condensed),
+                history_turns=len(history),
+            )
+    else:
+        # No history means nothing to condense against; the observation is
+        # omitted rather than recorded as a no-op, so the trace shows what ran.
+        condensed = None
     search_query = condensed or user_message
 
     try:
         # --- embed -----------------------------------------------------
         embed_started = time.monotonic()
-        query_vector, cache_hit = await _embed_query(embedder, tenant_id, search_query)
-        timings.embed_ms = int((time.monotonic() - embed_started) * 1000)
+        with record.observe("embed_query") as step:
+            query_vector, cache_hit = await _embed_query(embedder, tenant_id, search_query)
+            timings.embed_ms = int((time.monotonic() - embed_started) * 1000)
+            step.set(
+                input=search_query,
+                cache_hit=cache_hit,
+                embedding_model=embedder.model_name,
+                dimensions=len(query_vector),
+            )
 
         # --- retrieve + fuse --------------------------------------------
         async with tenant_session(tenant_id, user_id, session_factory=session_factory) as session:
@@ -292,13 +477,40 @@ async def answer_question(
                 index_version=bot.index_version,
                 query=search_query,
                 query_vector=query_vector,
+                trace=record,
             )
         timings.retrieval_ms = retrieval.retrieval_ms
 
+        yield AnswerEvent("status", {"stage": "reading"})
+
         # --- rerank -----------------------------------------------------
-        outcome = await asyncio.to_thread(reranker.rerank_timed, search_query, retrieval.fused)
-        timings.rerank_ms = outcome.rerank_ms
-        reranked = outcome.candidates
+        # Only the top `rerank_depth` of the fused list is rescored. The
+        # cross-encoder is ~38 ms per pair on CPU, so this slice is the dominant
+        # latency knob; day 14 measures what depth actually buys.
+        with record.observe("rerank") as step:
+            outcome = await asyncio.to_thread(
+                reranker.rerank_timed, search_query, retrieval.fused[: settings.rerank_depth]
+            )
+            timings.rerank_ms = outcome.rerank_ms
+            reranked = outcome.candidates
+            step.set(
+                reranker=reranker.model_name,
+                depth=min(settings.rerank_depth, len(retrieval.fused)),
+                best_score=outcome.best_score,
+                # The top ten, which is what a human actually reads when asking
+                # why a given chunk did or did not win.
+                top=[
+                    {
+                        "chunk_id": str(c.chunk_id),
+                        "rerank_score": c.rerank_score,
+                        "rrf_score": c.rrf_score,
+                        "dense_rank": c.dense_rank,
+                        "keyword_rank": c.keyword_rank,
+                        "heading_path": c.heading_path,
+                    }
+                    for c in reranked[:10]
+                ],
+            )
 
         log.info(
             "answer_retrieved",
@@ -312,21 +524,30 @@ async def answer_question(
 
         # --- the threshold: below it, the model is never called ----------
         best = outcome.best_score
-        if not reranked or best is None or best < settings.rerank_min_score:
+        answerable = bool(reranked) and best is not None and best >= settings.rerank_min_score
+        with record.observe("threshold") as step:
+            step.set(
+                decision="answer" if answerable else "no_info",
+                best_score=best,
+                min_score=settings.rerank_min_score,
+                candidates=len(reranked),
+            )
+
+        if capture is not None:
+            capture.retrieval = retrieval
+            capture.reranked = reranked
+            capture.timings = timings
+            capture.embed_cache_hit = cache_hit
+
+        if not answerable:
+            mark_first_token()
             timings.total_ms = int((time.monotonic() - started) * 1000)
             answer = ValidatedAnswer(
                 text=bot.fallback_answer,
                 answer_status="no_info",
                 status_reason="below_threshold",
             )
-            await _persist(
-                session_factory,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                conversation_id=conversation_id,
-                user_message_id=user_message_id,
-                assistant_message_id=assistant_message_id,
-                user_message=user_message,
+            await save(
                 condensed_query=condensed,
                 answer=answer,
                 context=BuiltContext(),
@@ -338,8 +559,14 @@ async def answer_question(
                 tokens_out=0,
                 embed_cache_hit=cache_hit,
                 status_reason="below_threshold",
+                config=snapshot(keyword_fallback_used=retrieval.keyword_fallback_used),
             )
-            log.info("answer_no_info", best_rerank_score=best, total_ms=timings.total_ms)
+            log.info(
+                "answer_no_info",
+                best_rerank_score=best,
+                total_ms=timings.total_ms,
+                first_token_ms=timings.first_token_ms,
+            )
             yield AnswerEvent("token", {"text": answer.text})
             yield AnswerEvent(
                 "final",
@@ -351,11 +578,29 @@ async def answer_question(
                     "message_id": str(assistant_message_id),
                 },
             )
+            if capture is not None:
+                capture.answer = answer.text
+                capture.answer_status = "no_info"
+                capture.status_reason = "below_threshold"
+            record.output = answer.text
+            record.metadata["answer_status"] = "no_info"
+            await send_trace()
             yield AnswerEvent("done", {})
             return
 
         # --- context ------------------------------------------------------
-        context = build_context(reranked)
+        with record.observe("build_context") as step:
+            context = build_context(reranked)
+            step.set(
+                output=context.text,
+                tokens=context.tokens,
+                sources=context.source_count,
+                dropped=context.dropped,
+                budget=settings.rag_max_context_tokens,
+                chunk_ids=[str(c.chunk_id) for c in context.candidates],
+            )
+        if capture is not None:
+            capture.context = context
 
         # --- stream the answer ----------------------------------------------
         messages = render_answer_prompt(
@@ -367,13 +612,21 @@ async def answer_question(
             question=user_message,
         )
 
+        yield AnswerEvent("status", {"stage": "writing"})
+
         result = StreamResult()
         llm_started = time.monotonic()
         streamed: list[str] = []
+        # Started manually: this block yields to its consumer, who may abandon
+        # it, and a context manager would record that disconnect as a failure of
+        # ours rather than of the client.
+        generate_step = record.start("generate", kind="generation")
+        generate_step.set(input=context.text, model=llm.model_name)
         try:
             async for delta in llm.stream(messages, result=result):
                 if timings.ttft_ms is None:
                     timings.ttft_ms = int((time.monotonic() - llm_started) * 1000)
+                mark_first_token()
                 streamed.append(delta)
                 yield AnswerEvent("token", {"text": delta})
         except asyncio.CancelledError:
@@ -381,14 +634,16 @@ async def answer_question(
             # actually stops - the LLM stream is cancelled with it.
             timings.llm_ms = int((time.monotonic() - llm_started) * 1000)
             timings.total_ms = int((time.monotonic() - started) * 1000)
-            await _persist(
-                session_factory,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                conversation_id=conversation_id,
-                user_message_id=user_message_id,
-                assistant_message_id=assistant_message_id,
-                user_message=user_message,
+            generate_step.fail("client_disconnected", "the client closed the connection")
+            generate_step.set(
+                output="".join(streamed),
+                usage={
+                    "input_tokens": result.usage.tokens_in,
+                    "output_tokens": result.usage.tokens_out,
+                },
+            )
+            record.stop(generate_step)
+            await save(
                 condensed_query=condensed,
                 answer=ValidatedAnswer(
                     text="".join(streamed).strip(),
@@ -404,28 +659,44 @@ async def answer_question(
                 tokens_out=result.usage.tokens_out,
                 embed_cache_hit=cache_hit,
                 status_reason="client_disconnected",
+                config=snapshot(keyword_fallback_used=retrieval.keyword_fallback_used),
             )
             log.info("answer_client_disconnected", total_ms=timings.total_ms)
+            record.metadata["answer_status"] = "error"
+            await send_trace()
             raise
 
         timings.llm_ms = int((time.monotonic() - llm_started) * 1000)
+        raw_answer = result.text or "".join(streamed)
+        generate_step.set(
+            output=raw_answer,
+            usage={
+                "input_tokens": result.usage.tokens_in,
+                "output_tokens": result.usage.tokens_out,
+            },
+            cost_inr=float(_cost_inr(result.usage.tokens_in, result.usage.tokens_out)),
+            ttft_ms=timings.ttft_ms,
+        )
+        record.stop(generate_step)
 
         # --- validate citations ----------------------------------------------
-        answer = validate_citations(
-            result.text or "".join(streamed),
-            context.candidates,
-            fallback=bot.fallback_answer,
-        )
+        with record.observe("validate_citations") as step:
+            answer = validate_citations(
+                raw_answer,
+                context.candidates,
+                fallback=bot.fallback_answer,
+            )
+            step.set(
+                output=answer.text,
+                answer_status=answer.answer_status,
+                status_reason=answer.status_reason,
+                citations=len(answer.citations),
+                markers_removed=answer.markers_removed,
+                fallback_applied=answer.answer_status == "no_info",
+            )
         timings.total_ms = int((time.monotonic() - started) * 1000)
 
-        await _persist(
-            session_factory,
-            tenant_id=tenant_id,
-            user_id=user_id,
-            conversation_id=conversation_id,
-            user_message_id=user_message_id,
-            assistant_message_id=assistant_message_id,
-            user_message=user_message,
+        await save(
             condensed_query=condensed,
             answer=answer,
             context=context,
@@ -437,6 +708,7 @@ async def answer_question(
             tokens_out=result.usage.tokens_out,
             embed_cache_hit=cache_hit,
             status_reason=answer.status_reason,
+            config=snapshot(keyword_fallback_used=retrieval.keyword_fallback_used),
         )
 
         log.info(
@@ -448,9 +720,11 @@ async def answer_question(
             tokens_in=result.usage.tokens_in,
             tokens_out=result.usage.tokens_out,
             ttft_ms=timings.ttft_ms,
+            first_token_ms=timings.first_token_ms,
             llm_ms=timings.llm_ms,
             total_ms=timings.total_ms,
             embed_cache_hit=cache_hit,
+            keyword_fallback_used=retrieval.keyword_fallback_used,
         )
 
         yield AnswerEvent(
@@ -463,19 +737,38 @@ async def answer_question(
                 "message_id": str(assistant_message_id),
             },
         )
+        if capture is not None:
+            capture.answer = answer.text
+            capture.answer_status = answer.answer_status
+            capture.status_reason = answer.status_reason
+            capture.citations = len(answer.citations)
+            capture.tokens_in = result.usage.tokens_in
+            capture.tokens_out = result.usage.tokens_out
+        record.output = answer.text
+        record.metadata["answer_status"] = answer.answer_status
+        # Sent only now, after the answer has reached the user: a slow or dead
+        # Langfuse costs them nothing.
+        await send_trace()
         yield AnswerEvent("done", {})
 
     except LLMError as exc:
         timings.total_ms = int((time.monotonic() - started) * 1000)
         friendly = "Sorry, I could not answer that just now. Please try again in a moment."
-        await _persist(
-            session_factory,
-            tenant_id=tenant_id,
-            user_id=user_id,
-            conversation_id=conversation_id,
-            user_message_id=user_message_id,
-            assistant_message_id=assistant_message_id,
-            user_message=user_message,
+        # Marked BEFORE the row is written. save() asks whether this trace is
+        # being kept in order to decide what trace id to store, and that answer
+        # is cached - so a failure recorded afterwards would be too late to
+        # rescue a sampled-out trace, which is exactly the case the sampling rule
+        # exists for.
+        step = record.observation("generate") or record.observations[-1]
+        step.fail(exc.code, "the chat model call failed")
+        record.metadata["answer_status"] = "error"
+        if capture is not None:
+            capture.answer = friendly
+            capture.answer_status = "error"
+            capture.status_reason = exc.code
+            capture.timings = timings
+
+        await save(
             condensed_query=condensed,
             answer=ValidatedAnswer(text=friendly, answer_status="error", status_reason=exc.code),
             context=BuiltContext(),
@@ -487,10 +780,12 @@ async def answer_question(
             tokens_out=0,
             embed_cache_hit=None,
             status_reason=exc.code,
+            config=snapshot(),
         )
         # The code, never the provider's message: that can contain a URL, a
         # request id or a fragment of the prompt.
         log.warning("answer_llm_error", code=exc.code, total_ms=timings.total_ms)
+        await send_trace()
         yield AnswerEvent("error", {"code": exc.code, "message": friendly})
         yield AnswerEvent("done", {})
 
@@ -515,12 +810,23 @@ async def _persist(
     tokens_out: int,
     embed_cache_hit: bool | None,
     status_reason: str | None,
+    config: dict[str, Any] | None = None,
 ) -> None:
     """Writes the turn: the question, the answer, and the retrieval behind it."""
-    from datetime import UTC, datetime
+    from datetime import UTC, datetime, timedelta
 
-    settings = get_settings()
     in_context_ids = {str(c.chunk_id) for c in context.candidates}
+
+    # Both turns are written in ONE transaction, and Postgres's now() is the
+    # transaction timestamp - so without explicit stamps the question and the
+    # answer share a created_at to the microsecond and "ORDER BY created_at"
+    # returns them in whichever order the planner likes. That was always true;
+    # it only started failing when a column was added and SQLAlchemy regrouped
+    # the inserts. Stamping them from the measured timings is both deterministic
+    # and honest: the question really was asked total_ms before the answer
+    # existed.
+    answered_at = datetime.now(UTC)
+    asked_at = answered_at - timedelta(milliseconds=max(timings.total_ms, 1))
     cited_ids = set(answer.cited_chunk_ids)
 
     async with tenant_session(tenant_id, user_id, session_factory=session_factory) as session:
@@ -532,6 +838,7 @@ async def _persist(
                 role="user",
                 content=user_message,
                 condensed_query=condensed_query,
+                created_at=asked_at,
             )
         )
         session.add(
@@ -556,13 +863,24 @@ async def _persist(
                 rerank_ms=timings.rerank_ms,
                 llm_ms=timings.llm_ms,
                 embed_cache_hit=embed_cache_hit,
+                first_token_ms=timings.first_token_ms,
+                config_snapshot=config or {},
+                created_at=answered_at,
             )
         )
         await session.flush()
 
-        # Every candidate that reached the reranker's top-k is recorded, not just
-        # the cited ones: "why was this NOT cited" is the more common question.
-        for position, candidate in enumerate(reranked[: settings.rag_context_k], start=1):
+        # Every candidate that reached the context is recorded, and so are up to
+        # MAX_NEAR_MISS_SOURCES that did NOT. "Why was the right chunk not used?"
+        # is a more common support question than "why was this one cited?", and it
+        # is unanswerable if the near misses were never written down. Capped
+        # because the whole fused list is 30 rows per answer, which is a lot of
+        # storage for a question nobody asks past the top few.
+        in_context = [c for c in reranked if str(c.chunk_id) in in_context_ids]
+        near_misses = [c for c in reranked if str(c.chunk_id) not in in_context_ids]
+        recorded = in_context + near_misses[:MAX_NEAR_MISS_SOURCES]
+
+        for position, candidate in enumerate(recorded, start=1):
             session.add(
                 MessageSource(
                     tenant_id=tenant_id,
@@ -571,6 +889,9 @@ async def _persist(
                     document_id=candidate.document_id,
                     title_snapshot=candidate.title,
                     url_snapshot=candidate.url,
+                    heading_path_snapshot=candidate.heading_path,
+                    filename_snapshot=candidate.filename,
+                    text_snippet=candidate.text[:SNIPPET_CHARS],
                     rank=position,
                     dense_score=candidate.dense_score,
                     keyword_score=candidate.keyword_score,
@@ -583,5 +904,5 @@ async def _persist(
         await session.execute(
             update(Conversation)
             .where(Conversation.id == conversation_id)
-            .values(last_message_at=datetime.now(UTC))
+            .values(last_message_at=answered_at)
         )

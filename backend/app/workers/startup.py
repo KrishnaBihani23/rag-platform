@@ -18,7 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 import structlog
-from celery.signals import worker_process_init
+from celery.signals import worker_process_init, worker_process_shutdown
 
 logger = structlog.get_logger(__name__)
 
@@ -58,3 +58,17 @@ def warm_worker_process(**_: Any) -> None:
     if callable(warm):
         warm()
         logger.info("worker_embedder_warmed", model=embedder.model_name)
+
+
+@worker_process_shutdown.connect  # type: ignore[misc]
+def flush_worker_traces(**_: Any) -> None:
+    """Drains the trace buffer before a child exits.
+
+    An ingestion job is traced as one trace emitted at the very end, so a child
+    that exits immediately afterwards can take the last job's trace with it - and
+    the last job before a restart is often the one that caused the restart.
+    """
+    from app.core.observability.exporter import flush_traces
+
+    flush_traces()
+    logger.info("worker_traces_flushed")

@@ -30,6 +30,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError
 from app.core.tenancy import tenant_session
 from app.modules.auth.deps import Principal, TenantDb, TenantPrincipal, require_role
+from app.modules.auth.ratelimit import (
+    MAX_PLAYGROUND_MESSAGES_PER_MINUTE,
+    check_playground_allowed,
+    record_playground_message,
+)
 from app.modules.generation.models import Conversation, Message, MessageSource
 from app.modules.generation.pipeline import BotContext, answer_question
 from app.modules.ingestion.embedding import get_embedder
@@ -83,6 +88,8 @@ class MessageResponse(BaseModel):
     rerank_ms: int | None
     llm_ms: int | None
     embed_cache_hit: bool | None
+    first_token_ms: int | None
+    config_snapshot: dict[str, Any] = {}
     created_at: datetime
     citations: list[CitationResponse] = []
     sources: list[dict[str, Any]] = []
@@ -155,6 +162,22 @@ async def playground_chat(
             f"Please keep your question under {MAX_MESSAGE_CHARS} characters.",
             {"max_chars": MAX_MESSAGE_CHARS},
         )
+
+    # Throttled before any work and before the stream opens, so the refusal is a
+    # real 429 in the standard error shape rather than an error event inside a 200.
+    if principal.user_id is not None:
+        decision = await check_playground_allowed(str(principal.user_id))
+        if not decision.allowed:
+            raise AppError(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                "rate_limited",
+                "You are sending messages too quickly. Please wait a moment.",
+                {
+                    "limit_per_minute": MAX_PLAYGROUND_MESSAGES_PER_MINUTE,
+                    "retry_after_seconds": 60,
+                },
+            )
+        await record_playground_message(str(principal.user_id))
 
     # The bot is resolved BEFORE the response starts: a 404 must be a 404, not an
     # error event inside a 200 stream.
@@ -302,16 +325,19 @@ async def get_conversation(conversation_id: UUID, db: TenantDb) -> ConversationD
             .scalars()
             .all()
         )
+        # Rebuilt from the snapshots on the row, not from a join: the chunk may
+        # have been re-indexed or its document deleted since, and the history has
+        # to render either way.
         citations = [
             CitationResponse(
                 n=index,
                 document_id=str(source.document_id) if source.document_id else None,
                 title=source.title_snapshot,
                 url=source.url_snapshot,
-                filename=None,
+                filename=source.filename_snapshot,
                 page_start=None,
-                heading_path=None,
-                snippet="",
+                heading_path=source.heading_path_snapshot,
+                snippet=source.text_snippet or "",
             )
             for index, source in enumerate([s for s in sources if s.cited], start=1)
         ]
@@ -335,6 +361,8 @@ async def get_conversation(conversation_id: UUID, db: TenantDb) -> ConversationD
                 rerank_ms=message.rerank_ms,
                 llm_ms=message.llm_ms,
                 embed_cache_hit=message.embed_cache_hit,
+                first_token_ms=message.first_token_ms,
+                config_snapshot=dict(message.config_snapshot or {}),
                 created_at=message.created_at,
                 citations=citations,
                 sources=[
@@ -343,6 +371,9 @@ async def get_conversation(conversation_id: UUID, db: TenantDb) -> ConversationD
                         "document_id": str(source.document_id) if source.document_id else None,
                         "title": source.title_snapshot,
                         "url": source.url_snapshot,
+                        "heading_path": source.heading_path_snapshot,
+                        "filename": source.filename_snapshot,
+                        "snippet": source.text_snippet,
                         "rank": source.rank,
                         "dense_score": source.dense_score,
                         "keyword_score": source.keyword_score,
