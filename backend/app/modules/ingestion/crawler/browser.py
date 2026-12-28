@@ -66,8 +66,10 @@ async def fetch_with_browser(url: str, settings: Settings | None = None) -> Brow
     except ImportError as exc:  # pragma: no cover - depends on the image
         raise BrowserUnavailable("playwright is not installed in this image") from exc
 
-    # Validate the entry point before starting a browser at all.
-    validate_url(url, config)
+    # Validate the entry point before starting a browser at all. This is the
+    # top-level navigation, so an allowlisted private host is permitted here -
+    # and nowhere else in this function.
+    validate_url(url, config, allow_private_host=True)
 
     # Sub-requests are screened with the STRICT rules even when
     # CRAWLER_ALLOW_PRIVATE_HOSTS is on, with one exception: the host of the page
@@ -119,8 +121,19 @@ async def fetch_with_browser(url: str, settings: Settings | None = None) -> Brow
                     return
                 request_host = (urlsplit(request.url).hostname or "").lower()
                 rules = config if request_host == page_host else strict
+                # The narrow allowlist applies to the NAVIGATION only - the
+                # document we asked Chromium to open, on the host we were asked
+                # to crawl. Without this an allowlisted private site cannot load
+                # at all, because Chromium routes the main document through this
+                # handler like everything else.
+                #
+                # It is withheld from every other request. A stylesheet or an XHR
+                # is something the page's own JavaScript asked for, and the
+                # allowlist exists to let US crawl a host, not to let a crawled
+                # page reach private addresses through us.
+                navigation = request.resource_type == "document" and request_host == page_host
                 try:
-                    validate_url(request.url, rules)
+                    validate_url(request.url, rules, allow_private_host=navigation)
                 except UnsafeUrl as exc:
                     blocked.append(request.url)
                     logger.warning(

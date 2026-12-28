@@ -55,6 +55,7 @@ async def download_linked_document(
             allowed_content_types=None,
             # The same ceiling an uploaded file gets.
             max_bytes=settings.max_upload_bytes,
+            allow_private_host=True,
         )
     finally:
         await client.aclose()

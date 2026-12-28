@@ -248,10 +248,35 @@ def resolve_host(host: str) -> list[str]:
 # --- URL validation ------------------------------------------------------------
 
 
-def validate_url(url: str, settings: Settings | None = None) -> ValidatedTarget:
+def _is_ip_literal(host: str) -> bool:
+    """Whether the host is already an address rather than a name."""
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return True
+
+
+def validate_url(
+    url: str,
+    settings: Settings | None = None,
+    *,
+    allow_private_host: bool = False,
+) -> ValidatedTarget:
     """Runs steps 1 and 2 and returns the address to pin the connection to.
 
     Raises UnsafeUrl with a machine-readable reason; the caller records it.
+
+    `allow_private_host` asks for the narrow CRAWLER_PRIVATE_HOST_ALLOWLIST
+    exception to be considered for THIS url. It is a parameter rather than
+    something read from config, and that is the whole point: the exception has to
+    apply to the top-level crawl of an allowlisted host and to nothing else, so
+    the decision belongs to the caller that knows which of those it is. A
+    Playwright sub-request and a redirect to a different host both pass False and
+    get the full rules, whatever the allowlist says.
+
+    Even when it is granted, only the private-address and internal-hostname
+    checks are relaxed. Scheme, credentials-in-url and port are still enforced.
     """
     config = settings or get_settings()
 
@@ -292,6 +317,24 @@ def validate_url(url: str, settings: Settings | None = None) -> ValidatedTarget:
         # Test environments only; assert_crawler_config refuses this in production.
         resolved = resolve_host(host)
         return ValidatedTarget(url=url, scheme=scheme, host=host, port=port, ip=resolved[0])
+
+    # The narrow exception: this exact host, named in the allowlist, and only
+    # because the caller said this is the top-level crawl of it.
+    #
+    # NAMES ONLY. An IP literal is never eligible, however it is spelled and
+    # whatever the allowlist says, because otherwise putting "169.254.169.254" in
+    # the allowlist would hand the crawler the cloud metadata endpoint - the one
+    # address this entire guard exists to keep it away from. A hostname has to be
+    # resolved and its answer classified; an address that is written down
+    # directly skips straight past that, so it is refused here and falls through
+    # to the ordinary classification below.
+    if allow_private_host and host in config.crawler_private_hosts_set:
+        if _is_ip_literal(host) or _coerce_numeric_host(host):
+            logger.warning("crawler_allowlisted_ip_literal_refused", host=host)
+        else:
+            resolved = resolve_host(host)
+            logger.info("crawler_private_host_allowlisted", host=host)
+            return ValidatedTarget(url=url, scheme=scheme, host=host, port=port, ip=resolved[0])
 
     if host in INTERNAL_HOSTNAMES:
         raise UnsafeUrl("internal_host", f"{host!r} is an internal address and cannot be crawled.")
@@ -375,21 +418,36 @@ async def fetch(
     allowed_content_types: tuple[str, ...] | None = ("text/html", "application/xhtml+xml"),
     max_bytes: int | None = None,
     same_site_check: SameSiteCheck | None = None,
+    allow_private_host: bool = False,
 ) -> FetchResult:
     """Fetches `url` safely, following redirects by hand and re-validating each hop.
 
     `same_site_check` is called with each redirect target; returning False records
     `offsite_redirect` and stops. It is injected rather than imported so this
     module stays free of crawl-scope logic - its only job is safety.
+
+    `allow_private_host` is passed through to validate_url for the FIRST url only,
+    and thereafter only for a redirect that stays on that same host. A redirect
+    from an allowlisted host to anywhere else - 169.254.169.254 being the case
+    that matters - is validated with the exception withdrawn.
     """
     config = settings or get_settings()
     limit = max_bytes if max_bytes is not None else config.crawler_max_body_bytes
 
     current = url
     chain: list[str] = []
+    # The host the exception was granted for, if any. A redirect elsewhere loses
+    # it; a redirect back to the same host keeps it, so a site that redirects
+    # /page to /page/ is still crawlable.
+    origin_host = (urlsplit(url.strip()).hostname or "").strip().rstrip(".").lower()
 
     for hop in range(config.crawler_max_redirects + 1):
-        target = validate_url(current, config)
+        hop_host = (urlsplit(current.strip()).hostname or "").strip().rstrip(".").lower()
+        target = validate_url(
+            current,
+            config,
+            allow_private_host=allow_private_host and hop_host == origin_host,
+        )
 
         headers = {
             "Host": target.host if target.port in (80, 443) else f"{target.host}:{target.port}"

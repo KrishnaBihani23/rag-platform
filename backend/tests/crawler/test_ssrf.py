@@ -291,5 +291,10 @@ def test_production_with_the_guard_on_is_fine() -> None:
         MIGRATION_DATABASE_URL="postgresql+psycopg://u:p@h/db",
         REDIS_URL="redis://h:6379/0",
         CRAWLER_ALLOW_PRIVATE_HOSTS=False,
+        # Set explicitly, not left to the environment: Settings reads .env, and a
+        # developer with CRAWLER_PRIVATE_HOST_ALLOWLIST set locally (to crawl the
+        # demo site) would otherwise fail this test for the right reason in the
+        # wrong place. This case is about the blunt flag.
+        CRAWLER_PRIVATE_HOST_ALLOWLIST="",
     )
     assert_crawler_config(settings)

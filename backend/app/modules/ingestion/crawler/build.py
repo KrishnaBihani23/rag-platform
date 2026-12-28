@@ -27,7 +27,7 @@ from uuid import UUID
 
 import structlog
 from datasketch import MinHash
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.tenancy import SessionFactory, tenant_session
@@ -388,7 +388,26 @@ async def _upsert_document(
         await session.flush()
         return document, True
 
-    unchanged = document.content_hash == page.content_hash and document.status == "indexed"
+    # "Unchanged" means the content hash matches AND this index_version already
+    # holds chunks for it. The second half is load-bearing: a deliberate
+    # re-index bumps active_index_version and rebuilds, and the page content has
+    # not changed - so hash-only logic skipped every page and produced a corpus
+    # containing the uploaded files and none of the website. A silently
+    # incomplete re-index is worse than a slow one, because every metric measured
+    # afterwards is measured against a corpus nobody meant to build.
+    already_indexed = bool(
+        await session.scalar(
+            select(func.count(ChunkRow.id)).where(
+                ChunkRow.document_id == document.id,
+                ChunkRow.index_version == index_version,
+            )
+        )
+    )
+    unchanged = (
+        document.content_hash == page.content_hash
+        and document.status == "indexed"
+        and already_indexed
+    )
     document.title = page.title
     document.url = page.url
     document.content_hash = page.content_hash

@@ -182,6 +182,10 @@ async def _fetch_with_retries(
                 url,
                 settings=config,
                 same_site_check=scope.is_same_site,
+                # This IS the top-level crawl, so an allowlisted private host is
+                # permitted here. fetch() withdraws it on any redirect that
+                # leaves the host.
+                allow_private_host=True,
             )
         except FetchError as exc:
             last_error = exc

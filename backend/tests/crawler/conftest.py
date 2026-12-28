@@ -52,6 +52,16 @@ def _crawler_settings(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> Generator[None, None, None]:
     monkeypatch.setenv("ENV", "test")
+    # Tracing OFF by default for every test. Without this the suite ships real
+    # traces to Langfuse Cloud - the evaluation tests did exactly that once, and
+    # a test run that calls a third-party service is a test run that can fail
+    # because someone else's service is down, and that quietly spends the
+    # project's trace quota. The tests that DO exercise tracing install a
+    # MemoryExporter and turn it back on themselves.
+    monkeypatch.setenv("LANGFUSE_ENABLED", "false")
+    # Neutralised so a developer's local allowlist (demo-site, for the demo
+    # crawl) cannot change what these tests consider private.
+    monkeypatch.setenv("CRAWLER_PRIVATE_HOST_ALLOWLIST", "")
     monkeypatch.setenv("CRAWLER_ALLOW_PRIVATE_HOSTS", "true")
     # The test site is on an ephemeral port, which is not 80 or 443.
     monkeypatch.setenv("CRAWLER_ALLOWED_PORTS", "80,443,1024-65535")

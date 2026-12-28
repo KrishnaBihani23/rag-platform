@@ -250,8 +250,14 @@ async def create_website_source(
 
     # Validated BEFORE anything is saved: a private or malformed address is the
     # customer's typo to fix now, not a crawl failure to discover in five minutes.
+    #
+    # allow_private_host matches what the crawl itself will do: this is the
+    # request to crawl this exact host at top level, so an allowlisted host must
+    # pass here too, or the source could never be added in the first place. It
+    # changes nothing for any host not on the allowlist, and the allowlist is
+    # empty in production by configuration and refused there by startup.
     try:
-        validate_url(payload.url)
+        validate_url(payload.url, allow_private_host=True)
     except UnsafeUrl as exc:
         raise AppError(
             status.HTTP_400_BAD_REQUEST, exc.reason, exc.message, {"url": payload.url}

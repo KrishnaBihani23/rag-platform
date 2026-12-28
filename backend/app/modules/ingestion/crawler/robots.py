@@ -66,6 +66,8 @@ async def load_robots(
             # robots.txt is text/plain; some servers mislabel it. Accept anything.
             allowed_content_types=None,
             max_bytes=MAX_ROBOTS_BYTES,
+            # robots.txt belongs to the host being crawled.
+            allow_private_host=True,
         )
     except (FetchError, UnsafeUrl) as exc:
         logger.info("robots_unavailable", url=target, reason=getattr(exc, "reason", "error"))

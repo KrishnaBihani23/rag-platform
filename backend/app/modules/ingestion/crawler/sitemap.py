@@ -146,6 +146,7 @@ async def discover_sitemap_entries(
                 settings=config,
                 # Sitemaps are XML, sometimes served as text/plain or octet-stream.
                 allowed_content_types=None,
+                allow_private_host=True,
             )
         except (FetchError, UnsafeUrl) as exc:
             logger.info("sitemap_unavailable", url=current, reason=getattr(exc, "reason", "error"))
