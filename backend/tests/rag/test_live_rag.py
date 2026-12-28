@@ -146,7 +146,15 @@ async def test_a_fee_question_is_answered_with_a_citation(demo: Any) -> None:
     assert final is not None
     assert final["answer_status"] == "answered", final
     assert final["citations"], "a fee must be cited, not asserted"
-    assert "45000" in final["answer"] or "45,000" in final["answer"], final["answer"]
+    # The CURRENT fee, and not the superseded one. demo-data deliberately carries
+    # both a fees-2026 page (52000) and a fee-circular-2025 (45000), and the 2025
+    # chunk does reach the context - so this asserts the bot quotes the current
+    # figure rather than the stale one, which is the failure that would actually
+    # harm a prospective student.
+    assert "52000" in final["answer"] or "52,000" in final["answer"], final["answer"]
+    assert "45000" not in final["answer"] and "45,000" not in final["answer"], (
+        f"the bot quoted the superseded 2025 fee: {final['answer']}"
+    )
     # The citation points at something checkable.
     citation = final["citations"][0]
     assert citation["title"] or citation["filename"]
