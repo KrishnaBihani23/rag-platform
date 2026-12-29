@@ -186,7 +186,13 @@ class LangfuseExporter:
         if payload.tags:
             attributes["tags"] = payload.tags
         if payload.metadata:
-            attributes["metadata"] = payload.metadata
+            # None-valued keys are dropped: the SDK logs a warning for each one
+            # it is handed, and a config snapshot legitimately carries Nones for
+            # the stages an answer skipped (no gate on a greeting, no model on a
+            # refusal). 354 warnings in one evaluation run is how that was found.
+            attributes["metadata"] = {
+                key: value for key, value in payload.metadata.items() if value is not None
+            }
         if not attributes:
             return nullcontext()
         return propagate_attributes(**attributes)

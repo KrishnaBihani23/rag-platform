@@ -115,6 +115,18 @@ class Settings(BaseSettings):
     # from, and the LLM is never called. See the calibration note in
     # app/modules/retrieval/rerank.py.
     rerank_min_score: float = Field(default=-4.0, alias="RERANK_MIN_SCORE")
+    # The same gate, for when nothing rescored anything (RERANKER=noop, the
+    # default). Dense cosine similarity, so the scale is fixed at -1..1 whatever
+    # the query - which is exactly what RERANK_MIN_SCORE is not. 0.40 is the
+    # midpoint of the empty band measured on the demo corpus: the lowest
+    # answerable question scored 0.483 and the highest off-topic probe 0.333.
+    # See scripts/calibrate_dense_gate.py, which produced those numbers and
+    # which should be re-run against any new corpus or embedding model.
+    # Zero or below disables the gate; the test suite does that, because
+    # FakeEmbedder's similarities are hash noise and mean nothing.
+    retrieval_min_dense_similarity: float = Field(
+        default=0.40, ge=-1.0, le=1.0, alias="RETRIEVAL_MIN_DENSE_SIMILARITY"
+    )
     rag_context_k: int = Field(default=5, alias="RAG_CONTEXT_K")
     rag_max_context_tokens: int = Field(default=3000, alias="RAG_MAX_CONTEXT_TOKENS")
     # How many previous user/assistant turns are loaded as memory.

@@ -17,6 +17,7 @@ from typing import Any
 
 from app.core.config import Settings, get_settings
 from app.modules.generation.prompt import PROMPT_VERSION
+from app.modules.retrieval.gate import GateDecision
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,9 @@ class RuntimeFacts:
     index_version: int
     keyword_fallback_used: bool = False
     reranker_name: str | None = None
+    # How the relevance gate decided, when it ran. None for the paths that never
+    # reach it: smalltalk, and the failures that happen before retrieval.
+    gate: GateDecision | None = None
 
 
 def config_snapshot(facts: RuntimeFacts, settings: Settings | None = None) -> dict[str, Any]:
@@ -52,4 +56,12 @@ def config_snapshot(facts: RuntimeFacts, settings: Settings | None = None) -> di
         "prompt_version": PROMPT_VERSION,
         "index_version": facts.index_version,
         "keyword_fallback_used": facts.keyword_fallback_used,
+        # Which score the gate measured, what it read and what it compared
+        # against. Without these a refusal is unexplainable after the fact, and
+        # a gate on the wrong scale looks identical to a gate that is working.
+        "gate_metric": facts.gate.metric if facts.gate else None,
+        "gate_value": facts.gate.value if facts.gate else None,
+        "gate_threshold": facts.gate.threshold if facts.gate else None,
+        "keyword_rescue": facts.gate.keyword_rescue if facts.gate else False,
+        "retrieval_min_dense_similarity": cfg.retrieval_min_dense_similarity,
     }

@@ -126,10 +126,36 @@ function CitationCards({ citations }: { citations: Citation[] }) {
   );
 }
 
+const fmtGate = (value: number | null) => (value === null ? '-' : value.toFixed(3));
+
+/**
+ * What the relevance gate did, read out of the answer's config snapshot.
+ *
+ * Returns null for answers written before the gate recorded itself, and for the
+ * paths that never reach it (a greeting is answered without retrieval).
+ */
+function readGate(snapshot: Record<string, unknown>, statusReason: string | null) {
+  const metric = snapshot.gate_metric;
+  if (typeof metric !== 'string') return null;
+  const num = (key: string) =>
+    typeof snapshot[key] === 'number' ? (snapshot[key] as number) : null;
+  return {
+    metric,
+    value: num('gate_value'),
+    threshold: num('gate_threshold'),
+    keywordRescue: snapshot.keyword_rescue === true,
+    // The gate is the only thing that produces this reason. An answer refused
+    // for having no citations did reach the model, and saying otherwise here
+    // would send someone hunting for a retrieval bug that is not there.
+    answered: statusReason !== 'below_relevance_threshold',
+  };
+}
+
 /** Owner/admin only: what produced this answer, and what it cost. */
 function HowThisWasMade({ record }: { record: ChatMessageRecord }) {
   const [open, setOpen] = useState(false);
   const usedCount = record.sources.filter((source) => source.in_context).length;
+  const gate = readGate(record.config_snapshot, record.status_reason);
 
   const timings: [string, number | null][] = [
     // first_token_ms is what the user waited; ttft_ms is only the model's share
@@ -203,6 +229,41 @@ function HowThisWasMade({ record }: { record: ChatMessageRecord }) {
               {record.prompt_version ? ` · prompt ${record.prompt_version}` : ''}
             </p>
           </div>
+
+          {gate && (
+            <div>
+              <p className="font-medium">Relevance gate</p>
+              <p className="mt-0.5 text-muted-foreground">
+                {gate.answered
+                  ? 'Passed, so the model was asked.'
+                  : 'Not passed, so the model was never called.'}
+              </p>
+              <dl className="mt-1 grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-4">
+                <div className="flex justify-between gap-2">
+                  <dt className="text-muted-foreground">Measured</dt>
+                  <dd>{gate.metric === 'dense' ? 'similarity' : 'rerank score'}</dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-muted-foreground">Value</dt>
+                  <dd className="tabular-nums">{fmtGate(gate.value)}</dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-muted-foreground">Needs</dt>
+                  <dd className="tabular-nums">{fmtGate(gate.threshold)}</dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-muted-foreground">Keyword rescue</dt>
+                  <dd>{gate.keywordRescue ? 'yes' : 'no'}</dd>
+                </div>
+              </dl>
+              {gate.keywordRescue && (
+                <p className="mt-1 text-muted-foreground">
+                  The similarity was below the threshold, but the exact words were found in the
+                  content, so the question was answered anyway.
+                </p>
+              )}
+            </div>
+          )}
 
           {record.sources.length > 0 && (
             <div>

@@ -65,6 +65,7 @@ from app.modules.generation.smalltalk import detect_smalltalk
 from app.modules.generation.snapshot import RuntimeFacts, config_snapshot
 from app.modules.ingestion.embedding import Embedder
 from app.modules.retrieval.cache import get_cached_query_embedding, store_query_embedding
+from app.modules.retrieval.gate import GateDecision, evaluate_gate
 from app.modules.retrieval.hybrid import Candidate, RetrievalResult, hybrid_search
 from app.modules.retrieval.rerank import Reranker
 
@@ -172,8 +173,21 @@ def _cost_inr(tokens_in: int, tokens_out: int) -> Decimal:
 async def _load_history(
     session: AsyncSession, conversation_id: UUID, turns: int
 ) -> list[ChatMessage]:
-    """The last `turns` user/assistant exchanges, oldest first."""
-    rows = (
+    """The last `turns` user/assistant exchanges, oldest first.
+
+    SMALLTALK IS EXCLUDED, both halves of it. "hi" is answered from the bot's
+    configuration without retrieval or a model call, and the configured reply is
+    a welcome that begins "Hello!" - so leaving it in history hands the model an
+    example of its own assistant voice opening with a greeting, right before
+    asking it not to. Measured on the demo tenant: conversations that began with
+    "hi" greeted in the next answer noticeably more often than those that did not.
+
+    It is also simply not context. Nobody's real question is clarified by
+    remembering that they said hello first, and the condenser rewriting "how long
+    is it?" against a greeting is strictly worse than rewriting it against the
+    previous question.
+    """
+    rows = list(
         (
             await session.execute(
                 select(Message)
@@ -185,7 +199,18 @@ async def _load_history(
         .scalars()
         .all()
     )
-    return [ChatMessage(role=row.role, content=row.content) for row in reversed(rows)]
+    ordered = list(reversed(rows))
+
+    keep: list[Message] = []
+    for row in ordered:
+        if row.role == "assistant" and row.answer_status == "smalltalk":
+            # Drop the greeting, and the "hi" that prompted it: a user turn with
+            # no answer after it would be read as an unanswered question.
+            if keep and keep[-1].role == "user":
+                keep.pop()
+            continue
+        keep.append(row)
+    return [ChatMessage(role=row.role, content=row.content) for row in keep]
 
 
 async def _embed_query(embedder: Embedder, tenant_id: UUID, query: str) -> tuple[list[float], bool]:
@@ -278,7 +303,9 @@ async def answer_question(
     timings = Timings()
     log = logger.bind(tenant_id=str(tenant_id), bot_id=str(bot.bot_id), channel=channel)
 
-    def snapshot(*, keyword_fallback_used: bool = False) -> dict[str, Any]:
+    def snapshot(
+        *, keyword_fallback_used: bool = False, gate: GateDecision | None = None
+    ) -> dict[str, Any]:
         """The config behind this answer. Built per call rather than once at
         import so a config override applied for one eval run is reflected."""
         return config_snapshot(
@@ -286,6 +313,7 @@ async def answer_question(
                 index_version=bot.index_version,
                 keyword_fallback_used=keyword_fallback_used,
                 reranker_name=reranker.model_name,
+                gate=gate,
             ),
             settings,
         )
@@ -526,15 +554,26 @@ async def answer_question(
             rerank_ms=timings.rerank_ms,
         )
 
-        # --- the threshold: below it, the model is never called ----------
+        # --- the relevance gate: below it, the model is never called ------
         best = outcome.best_score
-        answerable = bool(reranked) and best is not None and best >= settings.rerank_min_score
+        gate = evaluate_gate(
+            score_scale=reranker.score_scale,
+            reranked=reranked,
+            best_rerank_score=best,
+            retrieval=retrieval,
+            settings=settings,
+        )
+        answerable = gate.answerable
         with record.observe("threshold") as step:
             step.set(
                 decision="answer" if answerable else "no_info",
                 best_score=best,
                 min_score=settings.rerank_min_score,
                 candidates=len(reranked),
+                gate_metric=gate.metric,
+                gate_value=gate.value,
+                gate_threshold=gate.threshold,
+                keyword_rescue=gate.keyword_rescue,
             )
 
         if capture is not None:
@@ -549,7 +588,7 @@ async def answer_question(
             answer = ValidatedAnswer(
                 text=bot.fallback_answer,
                 answer_status="no_info",
-                status_reason="below_threshold",
+                status_reason=gate.status_reason,
             )
             await save(
                 condensed_query=condensed,
@@ -562,12 +601,15 @@ async def answer_question(
                 tokens_in=0,
                 tokens_out=0,
                 embed_cache_hit=cache_hit,
-                status_reason="below_threshold",
-                config=snapshot(keyword_fallback_used=retrieval.keyword_fallback_used),
+                status_reason=gate.status_reason,
+                config=snapshot(keyword_fallback_used=retrieval.keyword_fallback_used, gate=gate),
             )
             log.info(
                 "answer_no_info",
                 best_rerank_score=best,
+                gate_metric=gate.metric,
+                gate_value=gate.value,
+                gate_threshold=gate.threshold,
                 total_ms=timings.total_ms,
                 first_token_ms=timings.first_token_ms,
             )
@@ -578,14 +620,14 @@ async def answer_question(
                     "answer": answer.text,
                     "citations": [],
                     "answer_status": "no_info",
-                    "status_reason": "below_threshold",
+                    "status_reason": gate.status_reason,
                     "message_id": str(assistant_message_id),
                 },
             )
             if capture is not None:
                 capture.answer = answer.text
                 capture.answer_status = "no_info"
-                capture.status_reason = "below_threshold"
+                capture.status_reason = gate.status_reason
             record.output = answer.text
             record.metadata["answer_status"] = "no_info"
             await send_trace()
@@ -663,7 +705,7 @@ async def answer_question(
                 tokens_out=result.usage.tokens_out,
                 embed_cache_hit=cache_hit,
                 status_reason="client_disconnected",
-                config=snapshot(keyword_fallback_used=retrieval.keyword_fallback_used),
+                config=snapshot(keyword_fallback_used=retrieval.keyword_fallback_used, gate=gate),
             )
             log.info("answer_client_disconnected", total_ms=timings.total_ms)
             record.metadata["answer_status"] = "error"
@@ -689,6 +731,7 @@ async def answer_question(
                 raw_answer,
                 context.candidates,
                 fallback=bot.fallback_answer,
+                user_message=user_message,
             )
             step.set(
                 output=answer.text,
@@ -697,6 +740,7 @@ async def answer_question(
                 citations=len(answer.citations),
                 markers_removed=answer.markers_removed,
                 fallback_applied=answer.answer_status == "no_info",
+                greeting_stripped=answer.greeting_stripped,
             )
         timings.total_ms = int((time.monotonic() - started) * 1000)
 
@@ -712,7 +756,7 @@ async def answer_question(
             tokens_out=result.usage.tokens_out,
             embed_cache_hit=cache_hit,
             status_reason=answer.status_reason,
-            config=snapshot(keyword_fallback_used=retrieval.keyword_fallback_used),
+            config=snapshot(keyword_fallback_used=retrieval.keyword_fallback_used, gate=gate),
         )
 
         log.info(
@@ -729,6 +773,9 @@ async def answer_question(
             total_ms=timings.total_ms,
             embed_cache_hit=cache_hit,
             keyword_fallback_used=retrieval.keyword_fallback_used,
+            gate_metric=gate.metric,
+            gate_value=gate.value,
+            greeting_stripped=answer.greeting_stripped,
         )
 
         yield AnswerEvent(

@@ -19,6 +19,11 @@ are specific and worth handling rather than hoping about:
 
 The fallback itself is deliberately exempt from (3): it states no facts, so having
 no citations is correct rather than suspicious.
+
+4. A greeting in front of the answer ("Hello! The fee is 68,000 rupees [1]").
+   answer_v2 tells the model not to, and it mostly obeys, but "mostly" is not a
+   property worth shipping on every answer a parent reads. The leading greeting
+   is removed here, deterministically, and counted - see strip_greeting.
 """
 
 from __future__ import annotations
@@ -30,6 +35,53 @@ from app.modules.retrieval.hybrid import Candidate
 
 # [1] or [1, 2] or [1][2] - models produce all three.
 _MARKER_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+
+# A greeting only counts when it OPENS the answer and is followed by punctuation
+# or the end of the clause: "Hello! The fee is..." is filler, "Hi there, I can
+# help" would be too, but "We say hello to every new batch" is the answer itself
+# and must survive. The optional trailing address ("Hello sir", "Hi there") is
+# matched because models add it; the comma form needs the punctuation so that
+# "Hello world" is not mistaken for a greeting plus content.
+_LEADING_GREETING_RE = re.compile(
+    r"""^\s*
+    (?:hello|hi+|hey+|namaste|namaskar|namastey|greetings)   # the greeting word
+    (?:\s+(?:there|sir|madam|ji))?                            # an optional address
+    \s*[!,.…]+\s*                                            # punctuation, required
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+# The same words, when the USER opens with one. Someone who says "hi, what are
+# the fees?" is owed a greeting back, and stripping it would be rude.
+_USER_GREETED_RE = re.compile(
+    r"^\s*(?:hello|hi+|hey+|namaste|namaskar|namastey|good\s+(?:morning|afternoon|evening))\b",
+    re.IGNORECASE,
+)
+
+
+def user_greeted(message: str) -> bool:
+    """Whether the user's own message opens with a greeting."""
+    return bool(_USER_GREETED_RE.match(message or ""))
+
+
+def strip_greeting(text: str) -> tuple[str, bool]:
+    """Removes a greeting that opens `text`. Returns the text and whether it changed.
+
+    Only ONE leading greeting is removed: "Hello! Hi! The fee..." is a different
+    kind of broken and stripping repeatedly would risk eating real content.
+    """
+    stripped = _LEADING_GREETING_RE.sub("", text, count=1)
+    if stripped == text:
+        return text, False
+    # Removing "Hello! " can leave the next word lowercase only if the model
+    # wrote it that way; it is left alone, because capitalising it would be
+    # guessing at a sentence boundary we did not create.
+    cleaned = stripped.lstrip()
+    if not cleaned:
+        # The whole answer was a greeting. Nothing to strip to.
+        return text, False
+    return cleaned, True
+
 
 SNIPPET_CHARS = 200
 
@@ -63,6 +115,10 @@ class ValidatedAnswer:
     # model invents is the clearest signal that it is not reading the context,
     # so it is counted rather than merely corrected.
     markers_removed: int = 0
+    # Whether a leading greeting was removed. Counted so the prompt's compliance
+    # is measurable rather than assumed: if this is true on most answers, the
+    # prompt needs work and the safety net is hiding it.
+    greeting_stripped: bool = False
 
 
 def _is_fallback(text: str) -> bool:
@@ -90,11 +146,22 @@ def _looks_factual(text: str) -> bool:
 
 
 def validate_citations(
-    answer: str, context_candidates: list[Candidate], *, fallback: str | None = None
+    answer: str,
+    context_candidates: list[Candidate],
+    *,
+    fallback: str | None = None,
+    user_message: str | None = None,
 ) -> ValidatedAnswer:
-    """Removes invalid markers, renumbers the rest, and guards against no citations."""
+    """Removes invalid markers, renumbers the rest, and guards against no citations.
+
+    `user_message` is needed only to decide whether a greeting is appropriate: it
+    is not inspected for anything else.
+    """
     fallback_text = fallback or FALLBACK_ANSWER
     original = answer.strip()
+    greeting_stripped = False
+    if not user_greeted(user_message or ""):
+        original, greeting_stripped = strip_greeting(original)
     valid_count = len(context_candidates)
 
     # First pass: find which sources are genuinely referenced, in order of use.
@@ -143,6 +210,7 @@ def validate_citations(
             status_reason="uncited_answer",
             changed=True,
             markers_removed=removed,
+            greeting_stripped=greeting_stripped,
         )
 
     citations = []
@@ -173,6 +241,7 @@ def validate_citations(
         answer_status=status,
         status_reason=None,
         cited_chunk_ids=cited_chunk_ids,
-        changed=text != original,
+        changed=text != original or greeting_stripped,
         markers_removed=removed,
+        greeting_stripped=greeting_stripped,
     )

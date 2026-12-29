@@ -153,6 +153,14 @@ async def main() -> int:
                             f"in={row['tokens_in']} out={row['tokens_out']} "
                             f"cost=Rs{row['cost_inr']} cache={row['embed_cache_hit']}"
                         )
+                        snap = row.get("config_snapshot") or {}
+                        print(
+                            f"    gate     : {snap.get('gate_metric')}="
+                            f"{snap.get('gate_value')} "
+                            f"threshold={snap.get('gate_threshold')} "
+                            f"rescue={snap.get('keyword_rescue')} "
+                            f"prompt={row.get('prompt_version')}"
+                        )
                         outcome["server"] = row
             print()
 

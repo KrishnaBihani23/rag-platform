@@ -26,6 +26,7 @@ from app.modules.auth.deps import Principal, require_role
 from app.modules.ingestion.embedding import get_embedder
 from app.modules.ingestion.models import KnowledgeBase
 from app.modules.retrieval.cache import get_cached_query_embedding, store_query_embedding
+from app.modules.retrieval.gate import evaluate_gate
 from app.modules.retrieval.hybrid import Candidate, hybrid_search
 from app.modules.retrieval.rerank import get_reranker
 
@@ -78,6 +79,13 @@ class SearchDebugResponse(BaseModel):
     rerank_min_score: float
     best_rerank_score: float | None
     would_answer: bool
+    # Which score the relevance gate actually used for this query, and what it
+    # read: under RERANKER=noop that is dense similarity, not the rerank score,
+    # and a debug view that showed only the rerank score would mislead.
+    gate_metric: str
+    gate_value: float | None
+    gate_threshold: float
+    keyword_rescue: bool
 
 
 def _to_scored(candidate: Candidate) -> ScoredChunk:
@@ -157,6 +165,13 @@ async def search_debug(
     )
 
     best = outcome.best_score
+    gate = evaluate_gate(
+        score_scale=reranker.score_scale,
+        reranked=outcome.candidates,
+        best_rerank_score=best,
+        retrieval=retrieval,
+        settings=settings,
+    )
     return SearchDebugResponse(
         query=payload.query,
         dense=[_to_scored(c) for c in retrieval.dense],
@@ -175,7 +190,9 @@ async def search_debug(
         best_rerank_score=best,
         # The same decision the pipeline would make, so the tuning tool shows
         # whether a question would be answered at all before anyone asks it.
-        would_answer=bool(
-            outcome.candidates and best is not None and best >= settings.rerank_min_score
-        ),
+        would_answer=gate.answerable,
+        gate_metric=gate.metric,
+        gate_value=gate.value,
+        gate_threshold=gate.threshold,
+        keyword_rescue=gate.keyword_rescue,
     )

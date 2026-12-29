@@ -33,6 +33,7 @@ from dataclasses import dataclass
 import structlog
 
 from app.core.config import get_settings
+from app.modules.retrieval.gate import SCALE_FUSION, SCALE_LOGIT
 from app.modules.retrieval.hybrid import Candidate
 
 logger = structlog.get_logger(__name__)
@@ -55,6 +56,16 @@ class Reranker(ABC):
     @property
     @abstractmethod
     def model_name(self) -> str: ...
+
+    @property
+    def score_scale(self) -> str:
+        """What `rerank_score` MEANS, which decides which gate applies.
+
+        The default is the honest answer for any implementation that actually
+        scores (query, passage) pairs: an unbounded logit. A reranker that does
+        not score anything must override this and say so - see NoopReranker.
+        """
+        return SCALE_LOGIT
 
     @abstractmethod
     def rerank(self, query: str, candidates: list[Candidate]) -> list[Candidate]:
@@ -81,6 +92,13 @@ class NoopReranker(Reranker):
     @property
     def model_name(self) -> str:
         return "noop"
+
+    @property
+    def score_scale(self) -> str:
+        # Not a logit: rerank_score here IS the fusion score, so no absolute
+        # threshold on it means anything. The relevance gate reads this and
+        # measures dense similarity instead.
+        return SCALE_FUSION
 
     def rerank(self, query: str, candidates: list[Candidate]) -> list[Candidate]:
         for candidate in candidates:

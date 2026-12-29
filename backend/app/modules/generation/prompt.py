@@ -14,7 +14,10 @@ from pathlib import Path
 
 from app.modules.generation.llm import ChatMessage
 
-PROMPT_VERSION = "answer_v1"
+# answer_v2 adds the no-greeting rule. v1 is kept: messages are stamped with the
+# version that produced them, and a prompt that has been deleted cannot be read
+# next to the answers it wrote.
+PROMPT_VERSION = "answer_v2"
 _PROMPT_PATH = Path(__file__).parent / "prompts" / f"{PROMPT_VERSION}.md"
 
 

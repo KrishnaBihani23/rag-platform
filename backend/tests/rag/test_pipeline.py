@@ -23,7 +23,7 @@ from app.modules.generation.pipeline import BotContext, answer_question
 from app.modules.ingestion.embedding import FakeEmbedder
 from app.modules.ingestion.models import Chunk, Document, Source
 from app.modules.retrieval.hybrid import Candidate
-from app.modules.retrieval.rerank import Reranker
+from app.modules.retrieval.rerank import NoopReranker, Reranker
 
 pytestmark = pytest.mark.db
 
@@ -204,7 +204,7 @@ async def test_below_the_threshold_the_model_is_never_called(
 
     final = _final(events)
     assert final["answer_status"] == "no_info"
-    assert final["status_reason"] == "below_threshold"
+    assert final["status_reason"] == "below_relevance_threshold"
     assert final["answer"] == FALLBACK_ANSWER
     assert final["citations"] == []
     # Retrieval DID run (we need a score to compare), the model did not.
@@ -278,7 +278,7 @@ async def test_an_answer_persists_timings_tokens_cost_and_sources(
     assert assistant.role == "assistant"
     assert assistant.answer_status == "answered"
     assert assistant.model == "fake/chat"
-    assert assistant.prompt_version == "answer_v1"
+    assert assistant.prompt_version == "answer_v2"
     assert assistant.tokens_in and assistant.tokens_in > 0
     assert assistant.tokens_out and assistant.tokens_out > 0
     assert assistant.cost_inr is not None
@@ -518,3 +518,165 @@ async def test_a_conversation_id_from_another_tenant_starts_a_new_conversation(
     meta = next(e.data for e in events if e.type == "meta")
     assert meta["conversation_id"]
     assert _final(events)["answer_status"] == "answered"
+
+
+# --- the relevance gate, through the real noop path -----------------------------
+#
+# The unit tests in test_relevance_gate.py cover the decision; these two cover the
+# WIRING, which is where the original bug lived: the gate function was fine, the
+# pipeline compared the wrong number against it.
+
+
+async def test_the_dense_gate_refuses_without_calling_the_model(
+    owner: dict[str, Any], session_factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RERANKER=noop: nothing rescored anything, so dense similarity decides.
+
+    The seeded chunks are all embedded from "fees for the course", so a question
+    about something else is far away from every one of them.
+    """
+    monkeypatch.setenv("RETRIEVAL_MIN_DENSE_SIMILARITY", "0.9")
+    get_settings.cache_clear()
+    bot = await _seed_bot(owner)
+    llm = FakeLLM()
+
+    events = await _run(
+        session_factory,
+        owner=owner,
+        bot=bot,
+        message="Who won the IPL last year?",
+        llm=llm,
+        reranker=NoopReranker(),
+    )
+
+    final = _final(events)
+    assert final["answer_status"] == "no_info"
+    assert final["status_reason"] == "below_relevance_threshold"
+    assert llm.calls == []
+
+    tenant_id = UUID(owner["tenant_id"])
+    async with tenant_session(tenant_id) as session:
+        message = await session.scalar(
+            select(Message).where(Message.role == "assistant").order_by(Message.created_at.desc())
+        )
+    assert message is not None
+    assert message.tokens_in == 0
+    # The gate recorded what it measured, which is the whole point: a refusal
+    # that cannot be explained is indistinguishable from a bug.
+    assert message.config_snapshot["gate_metric"] == "dense"
+    assert message.config_snapshot["gate_threshold"] == 0.9
+    assert message.config_snapshot["keyword_rescue"] is False
+    value = message.config_snapshot["gate_value"]
+    assert isinstance(value, float) and value < 0.9
+
+
+async def test_the_dense_gate_answers_a_question_the_chunks_cover(
+    owner: dict[str, Any], session_factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same path, with a question whose embedding matches the chunks exactly."""
+    monkeypatch.setenv("RETRIEVAL_MIN_DENSE_SIMILARITY", "0.9")
+    get_settings.cache_clear()
+    bot = await _seed_bot(owner)
+    llm = FakeLLM()
+
+    events = await _run(
+        session_factory,
+        owner=owner,
+        bot=bot,
+        # The exact text the chunks were embedded from: similarity 1.0.
+        message="fees for the course",
+        llm=llm,
+        reranker=NoopReranker(),
+    )
+
+    final = _final(events)
+    assert final["answer_status"] == "answered"
+    assert len(llm.calls) == 1
+
+    tenant_id = UUID(owner["tenant_id"])
+    async with tenant_session(tenant_id) as session:
+        message = await session.scalar(
+            select(Message).where(Message.role == "assistant").order_by(Message.created_at.desc())
+        )
+    assert message is not None
+    assert message.config_snapshot["gate_metric"] == "dense"
+    assert float(message.config_snapshot["gate_value"]) == pytest.approx(1.0, abs=1e-3)
+
+
+# --- the welcome message must never reach the model ------------------------------
+
+
+async def test_the_welcome_message_is_never_part_of_the_llm_history(
+    owner: dict[str, Any], session_factory: Any
+) -> None:
+    """A conversation that opens with "hi".
+
+    The greeting is answered from the bot's configuration, and that configured
+    welcome begins "Hello!". If it stayed in history, the next answer would be
+    written by a model that has just been shown its own voice greeting - which is
+    how "Hello!" ended up in front of every answer.
+    """
+    bot = await _seed_bot(owner)
+    welcome = "Hello! I can answer questions about our courses, fees and admissions."
+    bot.config = {"welcome_message": welcome}
+
+    greeting_events = await _run(
+        session_factory,
+        owner=owner,
+        bot=bot,
+        message="hi",
+        llm=FakeLLM(),
+        reranker=ScriptedReranker(5.0),
+    )
+    assert _final(greeting_events)["answer"] == welcome
+    assert _final(greeting_events)["answer_status"] == "smalltalk"
+    conversation_id = UUID(greeting_events[0].data["conversation_id"])
+
+    llm = FakeLLM()
+    await _run(
+        session_factory,
+        owner=owner,
+        bot=bot,
+        message="What is the fee for course 1?",
+        llm=llm,
+        reranker=ScriptedReranker(5.0),
+        conversation_id=conversation_id,
+    )
+
+    assert len(llm.calls) == 1
+    sent = "\n".join(message.content for message in llm.calls[0])
+    assert welcome not in sent
+    assert "Hello!" not in sent
+    # The user's own "hi" goes with it: a question with no answer after it reads
+    # as one we failed to answer.
+    assert not any(m.content.strip().lower() == "hi" for m in llm.calls[0])
+
+
+async def test_a_real_exchange_does_stay_in_history(
+    owner: dict[str, Any], session_factory: Any
+) -> None:
+    """The counterpart: dropping smalltalk must not drop actual conversation."""
+    bot = await _seed_bot(owner)
+    first = await _run(
+        session_factory,
+        owner=owner,
+        bot=bot,
+        message="What is the fee for course 1?",
+        llm=FakeLLM(),
+        reranker=ScriptedReranker(5.0),
+    )
+    conversation_id = UUID(first[0].data["conversation_id"])
+
+    llm = FakeLLM()
+    await _run(
+        session_factory,
+        owner=owner,
+        bot=bot,
+        message="How long does it run?",
+        llm=llm,
+        reranker=ScriptedReranker(5.0),
+        conversation_id=conversation_id,
+    )
+
+    sent = "\n".join(message.content for message in llm.calls[0])
+    assert "What is the fee for course 1?" in sent

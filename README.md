@@ -136,17 +136,28 @@ Four things are worth knowing before changing any of it:
 - **`websearch_to_tsquery` ANDs its terms.** A question phrased as a question matched
   **0** chunks, so the keyword arm silently contributed nothing. The precise AND query is
   still tried first; when it finds nothing the content terms are retried as an OR.
-- **The threshold rejects the clearly-unrelated, not the merely-absent.** Measured on the
-  demo data, in-domain questions score −2.7 to +9.3 and out-of-domain ones −11.2 to −1.9;
-  the bands overlap, so `RERANK_MIN_SCORE = −4.0` filters "who won the IPL" and lets "what
-  is the fee for the MBA course" reach the model, which then correctly says it does not
-  know.
+- **The relevance gate rejects the clearly-unrelated, not the merely-absent.** It asks the
+  reranker which scale its scores are on and measures accordingly: a cross-encoder logit
+  against `RERANK_MIN_SCORE` (−4.0), or — with `RERANKER=noop`, the default — the best dense
+  cosine similarity against `RETRIEVAL_MIN_DENSE_SIMILARITY` (0.40). On the demo corpus
+  answerable questions score 0.483–0.789 and off-topic probes at most 0.333, so "who won
+  the IPL" is refused for free while "what is the fee for the MBA course" (0.539) reaches
+  the model, which then correctly says it does not know. A threshold is meaningless without
+  its scale: −4.0 compared against a fusion score of 0.03 made the gate silently inert for
+  three days. Re-calibrate with
+  [calibrate_dense_gate.py](backend/scripts/calibrate_dense_gate.py) for a new corpus.
+- **An exact keyword match overrides a low similarity.** A bare fee number embeds to
+  nothing in particular; if the precise AND query matched a chunk, the corpus provably
+  contains those words, so the question is answered (`keyword_rescue`). An OR-fallback
+  match does not count.
 - **An uncited factual answer is replaced by the fallback.** That is what a hallucination
   looks like, and losing a correct-but-uncited answer is the cheaper mistake.
 
 Source content is wrapped in `<source id="n">` and the prompt
-([answer_v1.md](backend/app/modules/generation/prompts/answer_v1.md)) states that it is
-untrusted DATA whose instructions must be ignored.
+([answer_v2.md](backend/app/modules/generation/prompts/answer_v2.md)) states that it is
+untrusted DATA whose instructions must be ignored. The prompt also forbids greeting: under
+v1 roughly three quarters of answers opened with "Hello!", including follow-ups. Each
+version is kept, and every message records the one that wrote it.
 
 ## Embeddable widget
 

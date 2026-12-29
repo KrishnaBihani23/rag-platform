@@ -2,12 +2,16 @@
   "config": {
     "effective": {
       "embedding_model": "openai/text-embedding-3-small",
+      "gate_metric": null,
+      "gate_threshold": null,
+      "gate_value": null,
       "index_version": 1,
       "keyword_fallback_used": false,
+      "keyword_rescue": false,
       "llm_max_tokens": 500,
       "llm_model": "openai/google/gemini-3.5-flash-lite",
       "llm_temperature": 0.1,
-      "prompt_version": "answer_v1",
+      "prompt_version": "answer_v2",
       "rag_context_k": 5,
       "rag_max_context_tokens": 3000,
       "rerank_depth": 30,
@@ -16,25 +20,26 @@
       "reranker_model": "noop",
       "retrieval_dense_k": 30,
       "retrieval_keyword_k": 30,
+      "retrieval_min_dense_similarity": 0.4,
       "rrf_k": 60
     },
     "overrides": {}
   },
   "metrics": {
-    "answer_relevancy": 0.6331606073829135,
-    "answered": 0.9038461538461539,
-    "citation_rate": 0.9038461538461539,
-    "context_precision": 0.8927895981087473,
-    "context_recall": 0.9361702127659575,
+    "answer_relevancy": 0.6298312451845317,
+    "answered": 0.9230769230769231,
+    "citation_rate": 0.9230769230769231,
+    "context_precision": 0.8825810185185188,
+    "context_recall": 0.9166666666666666,
     "correct_refusal": 1.0,
-    "cost_inr": 8.167283,
+    "cost_inr": 8.32294,
     "counts": {
       "answerable": 52,
       "errors": 0,
       "items": 59,
       "unanswerable": 7
     },
-    "faithfulness": 1.0,
+    "faithfulness": 0.9895833333333334,
     "fused.hit@1": 0.5,
     "fused.hit@1.lang.en": 0.525,
     "fused.hit@1.lang.hinglish": 0.4166666666666667,
@@ -51,10 +56,10 @@
     "fused.ndcg@5.lang.en": 0.5938740461223114,
     "fused.ndcg@5.lang.hinglish": 0.4581763966271086,
     "latency": {
-      "first_token_ms_p50": 1087.0,
-      "first_token_ms_p95": 14682.0,
-      "total_ms_p50": 1203.0,
-      "total_ms_p95": 14774.0
+      "first_token_ms_p50": 827.0,
+      "first_token_ms_p95": 9955.0,
+      "total_ms_p50": 967.0,
+      "total_ms_p95": 10080.0
     },
     "numeric_fact_check": 0.84,
     "reranked.hit@1": 0.5,
@@ -72,8 +77,8 @@
     "reranked.ndcg@5": 0.5625592039311107,
     "reranked.ndcg@5.lang.en": 0.5938740461223114,
     "reranked.ndcg@5.lang.hinglish": 0.4581763966271086,
-    "tokens_in": 158977,
-    "tokens_out": 14390
+    "tokens_in": 158597,
+    "tokens_out": 15080
   },
-  "run_id": "60723e74-959b-4708-b582-94f6c908ce60"
+  "run_id": "aafbb74d-3f68-4579-99b2-137cf4bfe0f4"
 }
