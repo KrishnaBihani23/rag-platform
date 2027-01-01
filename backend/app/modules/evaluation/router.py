@@ -25,6 +25,7 @@ from app.core.tenancy import tenant_session
 from app.modules.auth.deps import Principal, require_role
 from app.modules.evaluation.compare import ResultRow, compare_runs
 from app.modules.evaluation.models import EvalDataset, EvalItem, EvalResult, EvalRun
+from app.modules.evaluation.portability import export_dataset, import_dataset
 from app.modules.ingestion.models import KnowledgeBase
 
 logger = structlog.get_logger(__name__)
@@ -480,3 +481,53 @@ def _run_response(run: EvalRun, results: list[dict[str, Any]]) -> RunResponse:
         created_at=run.created_at,
         results=results,
     )
+
+
+class DatasetImportRequest(BaseModel):
+    """An exported dataset file, optionally merged into an existing dataset."""
+
+    payload: dict[str, Any]
+    dataset_id: UUID | None = None
+    name: str | None = Field(default=None, max_length=200)
+
+
+@router.get("/eval/datasets/{dataset_id}/export")
+async def export_eval_dataset(dataset_id: UUID, principal: EvalPrincipal) -> dict[str, Any]:
+    """The dataset as JSON, so `reset-db` stops destroying approved work."""
+    assert principal.tenant_id is not None
+    async with tenant_session(principal.tenant_id, principal.user_id) as session:
+        await _require_dataset(session, dataset_id)
+        return await export_dataset(session, dataset_id)
+
+
+@router.post("/knowledge-bases/{kb_id}/eval/datasets/import")
+async def import_eval_dataset(
+    kb_id: UUID, payload: DatasetImportRequest, principal: EvalPrincipal
+) -> dict[str, Any]:
+    """Restores an exported dataset, matching items by question text.
+
+    Idempotent on purpose: the realistic sequence is export, reset, reload the
+    demo corpus, import - and then import again when something went wrong in the
+    middle of it.
+    """
+    assert principal.tenant_id is not None
+    async with tenant_session(principal.tenant_id, principal.user_id) as session:
+        knowledge_base = await session.scalar(
+            select(KnowledgeBase).where(KnowledgeBase.id == kb_id)
+        )
+        if knowledge_base is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge base not found."
+            )
+        try:
+            report = await import_dataset(
+                session,
+                tenant_id=principal.tenant_id,
+                payload=payload.payload,
+                kb_id=kb_id,
+                dataset_id=payload.dataset_id,
+                name=payload.name,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        return report.as_dict()

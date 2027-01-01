@@ -17,6 +17,25 @@ Four layers, because each catches something the others miss:
 Fixed windows, as in auth.ratelimit: one INCR and one EXPIRE per check, nothing
 to trim, and the worst case - a burst straddling a boundary - is bounded at twice
 the limit, which is fine for a spend guard.
+
+THESE FAIL CLOSED. If Redis cannot be reached, the public endpoints return 503
+with a message a visitor can read, and no model is called. That is a reversal of
+the original decision, which failed OPEN on the reasoning that the per-tenant
+monthly quota is enforced against the database anyway.
+
+The reasoning was wrong about what the limits protect. /w/v1/chat is
+UNAUTHENTICATED - it is reachable by anyone who can read a site key out of a
+public page's HTML - and the per-visitor, per-IP and per-bot limits are the only
+thing standing between that and a paid completion per request. The monthly quota
+bounds the total, but it bounds it at the customer's whole monthly allowance,
+which an attacker can spend in minutes. A Redis outage is measured in minutes and
+is visible on a dashboard; an exhausted month of somebody's plan is not
+recoverable at all.
+
+The dashboard's own rate limits keep their existing behaviour. Those sit behind
+a session cookie, so an outage there costs a signed-in customer their own quota,
+and locking them out of their own product to protect them from themselves is the
+worse trade.
 """
 
 from __future__ import annotations
@@ -78,6 +97,22 @@ def _minute_stamp() -> str:
     return datetime.now(UTC).strftime("%Y%m%d%H%M")
 
 
+class LimitBackendUnavailable(RuntimeError):
+    """Redis could not be reached, so no limit could be enforced.
+
+    Raised rather than swallowed: the caller has to decide, and on a public
+    endpoint the only safe decision is to refuse. A bool cannot carry "I do not
+    know", and "I do not know" is precisely the state that used to be reported as
+    "allowed".
+    """
+
+
+# What the visitor sees. Not "rate limited" and not "internal error": neither is
+# true, and neither tells them the useful thing, which is that waiting a minute
+# is likely to work.
+UNAVAILABLE_MESSAGE = "The assistant is unavailable right now. Please try again in a minute."
+
+
 async def _hit(key: str, window: int, ceiling: int) -> bool:
     """Counts one event. True when it is within the ceiling.
 
@@ -90,13 +125,9 @@ async def _hit(key: str, window: int, ceiling: int) -> bool:
         pipe.incr(key)
         pipe.expire(key, window)
         count = int((await pipe.execute())[0])
-    except Exception:  # noqa: BLE001
-        # Redis being down must not take the widget down with it. Failing OPEN is
-        # the deliberate choice: the per-tenant monthly quota below is enforced
-        # against the database and is the limit that protects the bill, so a
-        # brief outage costs a little spend rather than every customer's chatbot.
+    except Exception as exc:  # noqa: BLE001
         logger.warning("widget_limit_backend_unavailable", key=key, exc_info=True)
-        return True
+        raise LimitBackendUnavailable(str(exc)) from exc
     return count <= ceiling
 
 
