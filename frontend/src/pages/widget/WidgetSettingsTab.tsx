@@ -21,7 +21,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ApiError, api } from '@/lib/api';
-import type { LeadField, WidgetSettingsBody } from '@/lib/api';
+import type {
+  LeadField,
+  Strictness,
+  WidgetConfigValues,
+  WidgetSettingsBody,
+} from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 const MAX_QUESTIONS = 4;
@@ -292,6 +297,86 @@ export function WidgetSettingsTab({ botId, canEdit }: { botId: string; canEdit: 
         </CardContent>
       </Card>
 
+      {/* --- answer strictness ------------------------------------------------ */}
+      {settings.data && <StrictnessCard kbId={settings.data.kb_id} canEdit={canEdit} />}
+
+      {/* --- about the institute -------------------------------------------- */}
+      <Card>
+        <CardHeader>
+          <CardTitle>About your institute</CardTitle>
+          <CardDescription>
+            Used in two places: the default welcome message, and finding the right page
+            when a student writes "the college" instead of your name.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <div className="space-y-1.5">
+            <Label htmlFor="institute-type">What kind of institute is this?</Label>
+            <select
+              id="institute-type"
+              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+              value={config.institute_type}
+              disabled={!canEdit}
+              onChange={(e) =>
+                patchConfig({
+                  institute_type: e.target.value as WidgetConfigValues['institute_type'],
+                })
+              }
+            >
+              <option value="college">College</option>
+              <option value="coaching">Coaching class</option>
+              <option value="training">Training institute</option>
+              <option value="school">School</option>
+              <option value="other">Something else</option>
+            </select>
+            <p className="text-xs text-muted-foreground">
+              A coaching class talks about batches; a college talks about semesters and
+              departments. This picks the right words for the messages you have not written
+              yourself.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="institute-name">Name</Label>
+            <Input
+              id="institute-name"
+              value={config.institute_name}
+              maxLength={120}
+              disabled={!canEdit}
+              placeholder={settings.data?.institute_name ?? ''}
+              onChange={(e) => patchConfig({ institute_name: e.target.value })}
+            />
+            <p className="text-xs text-muted-foreground">
+              The name your own website uses. Usually the short form everybody actually says.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="institute-aliases">Other names (optional)</Label>
+            <textarea
+              id="institute-aliases"
+              className="min-h-[60px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+              value={config.institute_aliases.join('\n')}
+              disabled={!canEdit}
+              placeholder={'Pune Institute of Computer Technology'}
+              onChange={(e) =>
+                patchConfig({
+                  institute_aliases: e.target.value
+                    .split('\n')
+                    .map((line) => line.trim())
+                    .filter(Boolean)
+                    .slice(0, 5),
+                })
+              }
+            />
+            <p className="text-xs text-muted-foreground">
+              One per line, up to five. The full legal name on your approval letter belongs
+              here - formal pages use it, and students never do.
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+
       {/* --- what it says -------------------------------------------------- */}
       <Card>
         <CardHeader>
@@ -492,5 +577,117 @@ export function WidgetSettingsTab({ botId, canEdit }: { botId: string; canEdit: 
         </Button>
       </div>
     </form>
+  );
+}
+
+
+/**
+ * How sure the chatbot has to be before it answers at all.
+ *
+ * Calibrated per knowledge base from its own corpus, because a similarity
+ * threshold is a property of (corpus, embedding model, how that institute
+ * writes) and not of the product: the shipped 0.40 was measured on one demo
+ * institute and refused a real enquiry on the first college site it met.
+ *
+ * The manual override is a SHIFT from the calibrated value rather than a fixed
+ * number, so "Strict" means the same thing - stricter than this corpus needs -
+ * on a corpus calibrated at 0.34 and one calibrated at 0.44.
+ */
+function StrictnessCard({ kbId, canEdit }: { kbId: string; canEdit: boolean }) {
+  const queryClient = useQueryClient();
+  const strictness = useQuery({
+    queryKey: ['strictness', kbId],
+    queryFn: () => api.strictness(kbId),
+  });
+
+  const choose = useMutation({
+    mutationFn: (value: Strictness) => api.setStrictness(kbId, value),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['strictness', kbId] }),
+  });
+
+  const recalibrate = useMutation({
+    mutationFn: () => api.recalibrate(kbId),
+  });
+
+  const current = strictness.data;
+  const calibratedOn = current?.calibration?.calibrated_at
+    ? new Date(current.calibration.calibrated_at).toLocaleDateString()
+    : null;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Answer strictness</CardTitle>
+        <CardDescription>
+          How closely a question has to match your content before the chatbot tries to answer
+          it.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-sm">
+          {current?.strictness === 'auto' || !current?.strictness
+            ? calibratedOn
+              ? `Auto (calibrated on ${calibratedOn})`
+              : 'Auto (not calibrated yet)'
+            : `Manual: ${current.strictness}`}
+        </p>
+
+        <div role="radiogroup" aria-label="Answer strictness" className="flex flex-wrap gap-2">
+          {(['auto', 'strict', 'balanced', 'lenient'] as Strictness[]).map((value) => (
+            <button
+              key={value}
+              type="button"
+              role="radio"
+              aria-checked={(current?.strictness ?? 'auto') === value}
+              disabled={!canEdit || choose.isPending}
+              onClick={() => choose.mutate(value)}
+              className={cn(
+                'rounded-md border px-4 py-2 text-sm font-medium capitalize',
+                (current?.strictness ?? 'auto') === value
+                  ? 'border-primary bg-primary/5 text-primary'
+                  : 'border-border text-muted-foreground hover:bg-secondary',
+              )}
+            >
+              {value}
+            </button>
+          ))}
+        </div>
+
+        {current && (
+          <p className="text-xs text-muted-foreground">
+            Answering above {current.gate_threshold.toFixed(2)} similarity; refusing below{' '}
+            {current.hard_floor.toFixed(2)} without asking the model at all. In between, the
+            model is asked and decides for itself - a wrongly refused enquiry costs far more
+            than a needless question.
+          </p>
+        )}
+
+        {current?.calibration?.bands_overlap && (
+          <Alert variant="warning">
+            Some real questions about your content score no better than unrelated ones. The
+            chatbot will err towards answering. Adding more pages usually fixes this.
+          </Alert>
+        )}
+
+        {canEdit && (
+          <div className="flex items-center gap-3">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={recalibrate.isPending || recalibrate.isSuccess}
+              onClick={() => recalibrate.mutate()}
+            >
+              {recalibrate.isPending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+              Recalibrate
+            </Button>
+            {recalibrate.isSuccess && (
+              <span className="text-xs text-muted-foreground">
+                Measuring against your content now. This takes a minute.
+              </span>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

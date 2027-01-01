@@ -17,6 +17,7 @@ from app.modules.auth.models import AppUser
 from app.modules.billing.models import Plan, Subscription
 from app.modules.ingestion.models import KnowledgeBase
 from app.modules.tenants.models import Bot, Membership, Tenant
+from app.modules.widget.defaults import DEFAULT_INSTITUTE_TYPE
 
 _DEFAULT_PLAN_CODE = "pilot"
 
@@ -105,7 +106,17 @@ async def create_tenant_with_defaults(
             name=f"{name} Bot",
             site_key=f"pk_{secrets.token_urlsafe(16)}",
             allowed_domains=[],
-            config={},
+            # Seeded from the account name, and editable in Settings. Retrieval
+            # substitutes it for "the college" before embedding, so a bot with no
+            # name configured cannot answer "where is the college" at all - see
+            # retrieval/query_rewrite.py. institute_type picks the default welcome
+            # message and suggested questions, which are wrong in different ways
+            # for a college and a coaching class.
+            config={
+                "institute_name": name,
+                "institute_aliases": [],
+                "institute_type": DEFAULT_INSTITUTE_TYPE,
+            },
             status="draft",
         )
         session.add(bot)

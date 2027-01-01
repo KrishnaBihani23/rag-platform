@@ -18,6 +18,14 @@ export interface Citation {
   page_start: number | null;
   heading_path: string | null;
   snippet: string;
+  /**
+   * The cited chunk, up to 1,000 characters, behind "Show more".
+   *
+   * Sent with the answer rather than fetched on demand: the visitor is on
+   * someone else's website, and a second round trip from there is a second
+   * chance to fail.
+   */
+  expanded?: string;
 }
 
 export type AnswerStatus = 'answered' | 'no_info' | 'smalltalk' | 'error' | 'blocked';

@@ -84,6 +84,13 @@ def strip_greeting(text: str) -> tuple[str, bool]:
 
 
 SNIPPET_CHARS = 200
+# What the widget may show behind "Show more". A visitor verifying a fee or a
+# date needs the sentence around the number, and a 200-character snippet cuts
+# through exactly that - the number was visible and the year was not. Capped
+# rather than unbounded because this is sent to an untrusted page on someone
+# else's website, and a chunk is at most a page of text we have no reason to
+# publish in full there.
+EXPANDED_CHARS = 1000
 
 FALLBACK_ANSWER = (
     "I don't have that information. You can contact the institute directly for details."
@@ -100,6 +107,11 @@ class Citation:
     page_start: int | None
     heading_path: str | None
     snippet: str
+    # The cited chunk, up to EXPANDED_CHARS. Carried with the citation so "Show
+    # more" in the widget costs no extra request: the visitor is on someone
+    # else's page and a second round trip there is a second chance to fail.
+    expanded: str = ""
+    chunk_id: str | None = None
 
 
 @dataclass
@@ -230,6 +242,8 @@ def validate_citations(
                 page_start=candidate.page_start,
                 heading_path=candidate.heading_path,
                 snippet=snippet,
+                expanded=candidate.text[:EXPANDED_CHARS],
+                chunk_id=str(candidate.chunk_id) if candidate.chunk_id else None,
             )
         )
         cited_chunk_ids.append(str(candidate.chunk_id))

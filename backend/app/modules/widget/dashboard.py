@@ -76,6 +76,10 @@ class WidgetSettings(BaseModel):
 
 class WidgetSettingsResponse(WidgetSettings):
     bot_id: UUID
+    # The knowledge base this bot answers from. Returned so the Settings tab can
+    # read and set answer strictness, which is calibrated per knowledge base
+    # rather than per bot - the thresholds are a property of the corpus.
+    kb_id: UUID
     site_key: str
     institute_name: str
     snippet: str
@@ -167,6 +171,7 @@ async def get_widget_settings(
 
     return WidgetSettingsResponse(
         bot_id=bot.id,
+        kb_id=bot.kb_id,
         site_key=bot.site_key,
         institute_name=institute,
         config=config,
@@ -252,6 +257,7 @@ async def update_widget_settings(
         institute = tenant.name if tenant else bot.name
         site_key = bot.site_key
         saved_status = bot.status
+        kb_id = bot.kb_id
 
     logger.info(
         "widget_settings_saved",
@@ -262,6 +268,7 @@ async def update_widget_settings(
     )
     return WidgetSettingsResponse(
         bot_id=bot_id,
+        kb_id=kb_id,
         site_key=site_key,
         institute_name=institute,
         config=WidgetConfig.from_stored(merged),

@@ -126,6 +126,12 @@ async def publish_on_demo_site(
         "config": {
             **current["config"],
             "display_name": "Demo Tech Academy",
+            # A coaching institute, not a college: weekend batches ARE the
+            # product here, which is why the welcome below mentions batch timings
+            # and why that wording reads so badly on a college site.
+            "institute_type": "coaching",
+            "institute_name": "Demo Tech Academy",
+            "institute_aliases": ["DTA"],
             "welcome_message": (
                 "Hello! I can answer questions about our courses, fees, batch timings "
                 "and admissions. What would you like to know?"

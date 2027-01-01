@@ -159,6 +159,32 @@ function Citations({ citations }: { citations: Citation[] }) {
         body.appendChild(small);
       }
 
+      // "Show more": the cited text, up to the 1,000 characters the answer
+      // carried with it. Built with createElement and textContent rather than
+      // innerHTML for the same reason everything else here is - this is model
+      // output rendered inside somebody else's page.
+      const expanded = citation.expanded || citation.snippet;
+      if (expanded) {
+        const quote = document.createElement('p');
+        quote.className = 'rw-citation-quote';
+        quote.textContent = citation.snippet;
+        body.appendChild(quote);
+
+        if (expanded.length > citation.snippet.length) {
+          const toggle = document.createElement('button');
+          toggle.type = 'button';
+          toggle.className = 'rw-citation-more';
+          toggle.textContent = strings.showMore;
+          let open = false;
+          toggle.addEventListener('click', () => {
+            open = !open;
+            quote.textContent = open ? expanded : citation.snippet;
+            toggle.textContent = open ? strings.showLess : strings.showMore;
+          });
+          body.appendChild(toggle);
+        }
+      }
+
       item.appendChild(body);
       node.appendChild(item);
     }

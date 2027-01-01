@@ -24,6 +24,13 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.modules.widget.defaults import (
+    DEFAULT_INSTITUTE_TYPE,
+    InstituteType,
+    default_suggested_questions,
+    default_welcome,
+)
+
 MAX_SUGGESTED_QUESTIONS = 4
 MAX_WELCOME_CHARS = 300
 MAX_QUESTION_CHARS = 120
@@ -35,7 +42,12 @@ MAX_CONSENT_CHARS = 400
 _HEX_COLOUR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
 DEFAULT_PRIMARY_COLOUR = "#1d4ed8"
-DEFAULT_WELCOME = "Hello! Ask me anything about our courses, fees or admissions."
+# Kept for the one thing it is still needed for: recognising a stored value as
+# "the old default" rather than something the owner wrote. New bots leave
+# welcome_message empty and get a message chosen by institute_type instead -
+# see widget/defaults.py and effective_welcome().
+LEGACY_DEFAULT_WELCOME = "Hello! Ask me anything about our courses, fees or admissions."
+DEFAULT_WELCOME = ""
 DEFAULT_LAUNCHER_LABEL = "Chat with us"
 
 LeadField = Literal["name", "phone", "email", "course_interest"]
@@ -80,6 +92,9 @@ class WidgetConfig(BaseModel):
     logo_url: str | None = None
     primary_colour: str = DEFAULT_PRIMARY_COLOUR
     position: Literal["bottom-right", "bottom-left"] = "bottom-right"
+    # Empty means "not customised": the message is then chosen by institute_type
+    # at render time, so it also follows a corrected institute name. A non-empty
+    # value is the owner's own words and is never replaced.
     welcome_message: str = Field(default=DEFAULT_WELCOME, max_length=MAX_WELCOME_CHARS)
     launcher_label: str = Field(default=DEFAULT_LAUNCHER_LABEL, max_length=40)
     suggested_questions: list[str] = Field(default_factory=list)
@@ -93,6 +108,46 @@ class WidgetConfig(BaseModel):
     # public_fields(). fallback_message and tone are read by the answer pipeline.
     fallback_message: str | None = None
     tone: str | None = None
+    # What kind of institute this is. Drives the default welcome message and
+    # suggested questions, which are wrong in different ways for a college and a
+    # coaching class.
+    institute_type: InstituteType = DEFAULT_INSTITUTE_TYPE  # type: ignore[assignment]
+    # The institute's own name and the other names its pages use for itself.
+    # Defaulted from the tenant name at signup. Read by retrieval, which
+    # substitutes them for "the college" before embedding - see
+    # retrieval/query_rewrite.py.
+    institute_name: str = Field(default="", max_length=120)
+    institute_aliases: list[str] = Field(default_factory=list)
+
+    @field_validator("institute_aliases")
+    @classmethod
+    def _at_most_five_aliases(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for alias in value:
+            text = str(alias).strip()
+            if text and text not in cleaned:
+                cleaned.append(text)
+        if len(cleaned) > 5:
+            raise ValueError("At most 5 alternative names")
+        return cleaned
+
+    def effective_welcome(self, institute_name: str) -> str:
+        """The welcome the visitor sees.
+
+        The owner's own words if they wrote any, otherwise one chosen by
+        institute_type. The old shipped default counts as "not customised": an
+        owner who never touched the field should get the better copy, and that is
+        only knowable by recognising the string nobody chose.
+        """
+        written = self.welcome_message.strip()
+        if written and written != LEGACY_DEFAULT_WELCOME:
+            return written
+        return default_welcome(self.institute_type, institute_name or self.display_name)
+
+    def effective_suggested_questions(self) -> list[str]:
+        if self.suggested_questions:
+            return self.suggested_questions[:MAX_SUGGESTED_QUESTIONS]
+        return default_suggested_questions(self.institute_type)[:MAX_SUGGESTED_QUESTIONS]
 
     @field_validator("primary_colour")
     @classmethod
@@ -170,9 +225,9 @@ class WidgetConfig(BaseModel):
             "logo_url": self.logo_url,
             "primary_colour": self.primary_colour,
             "position": self.position,
-            "welcome_message": self.welcome_message,
+            "welcome_message": self.effective_welcome(institute_name),
             "launcher_label": self.launcher_label,
-            "suggested_questions": self.suggested_questions[:MAX_SUGGESTED_QUESTIONS],
+            "suggested_questions": self.effective_suggested_questions(),
             "lead_form": {
                 "enabled": self.lead_form.enabled,
                 "fields": self.lead_form.fields,

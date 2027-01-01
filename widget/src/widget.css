@@ -251,6 +251,21 @@ textarea {
   color: #1d4ed8;
   text-decoration: underline;
 }
+.rw-citation-quote {
+  margin: 4px 0 0;
+  color: #475569;
+  white-space: pre-wrap;
+}
+.rw-citation-more {
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #1d4ed8;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
 
 /* --- feedback ---------------------------------------------------------------------- */
 

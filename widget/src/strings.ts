@@ -67,6 +67,10 @@ export const strings = {
   messageFromBot: 'Assistant',
   messageFromYou: 'You',
   sourcesLabel: 'Sources',
+  // A visitor checking a fee or a date needs the sentence around the number,
+  // and a short snippet cuts through exactly that.
+  showMore: 'Show more',
+  showLess: 'Show less',
   closeLabel: 'Close',
 } as const;
 
