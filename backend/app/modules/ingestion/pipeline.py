@@ -31,7 +31,7 @@ import structlog
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.ingestion.chunking import Chunk, ChunkingConfig, chunk_blocks
+from app.modules.ingestion.chunking import Chunk, ChunkingConfig, chunk_blocks, chunk_flags
 from app.modules.ingestion.embedding import (
     Embedder,
     EmbeddingError,
@@ -291,7 +291,7 @@ async def index_chunks(
                     "filename": context.filename,
                     "embedding_model": embedder.model_name,
                 },
-                flags=[],
+                flags=chunk_flags(chunk.text),
                 index_version=context.index_version,
             )
             for chunk, vector in zip(chunks, vectors, strict=True)

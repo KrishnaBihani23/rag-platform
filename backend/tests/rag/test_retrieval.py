@@ -236,7 +236,7 @@ async def test_keyword_finds_an_exact_number_that_dense_misses(owner: dict) -> N
         )
 
     async with tenant_session(tenant_id) as session:
-        keyword, _ = await keyword_search(
+        keyword, _, _ = await keyword_search(
             session,
             tenant_id=tenant_id,
             kb_id=kb_id,
@@ -314,7 +314,7 @@ async def test_dense_finds_a_paraphrase_that_keyword_misses(owner: dict) -> None
             query_vector=embedder.embed_query(question),
             limit=30,
         )
-        keyword, _ = await keyword_search(
+        keyword, _, _ = await keyword_search(
             session,
             tenant_id=tenant_id,
             kb_id=kb_id,
@@ -356,7 +356,7 @@ async def test_another_tenants_chunks_never_appear(owner: dict) -> None:
     # Searching OUR knowledge base finds nothing, and searching THEIR kb_id from
     # our context finds nothing either - RLS plus the explicit filters.
     async with tenant_session(tenant_id) as session:
-        ours, _ = await keyword_search(
+        ours, _, _ = await keyword_search(
             session,
             tenant_id=tenant_id,
             kb_id=kb_id,
@@ -364,7 +364,7 @@ async def test_another_tenants_chunks_never_appear(owner: dict) -> None:
             query="45000",
             limit=30,
         )
-        theirs, _ = await keyword_search(
+        theirs, _, _ = await keyword_search(
             session,
             tenant_id=tenant_id,
             kb_id=other.knowledge_base_id,
@@ -408,7 +408,7 @@ async def test_index_version_is_respected(owner: dict) -> None:
         )
 
     async with tenant_session(tenant_id) as session:
-        found, _ = await keyword_search(
+        found, _, _ = await keyword_search(
             session,
             tenant_id=tenant_id,
             kb_id=kb_id,
@@ -489,7 +489,7 @@ async def test_a_deleted_documents_chunks_are_not_retrieved(owner: dict) -> None
         await session.execute(text("UPDATE documents SET deleted_at = now()"))
 
     async with tenant_session(tenant_id) as session:
-        found, _ = await keyword_search(
+        found, _, _ = await keyword_search(
             session,
             tenant_id=tenant_id,
             kb_id=kb_id,
@@ -533,7 +533,7 @@ async def test_knowledge_base_scoping(owner: dict) -> None:
         )
 
     async with tenant_session(tenant_id) as session:
-        found, _ = await keyword_search(
+        found, _, _ = await keyword_search(
             session,
             tenant_id=tenant_id,
             kb_id=kb_id,
@@ -605,8 +605,10 @@ async def test_a_natural_question_still_matches_by_keyword(owner: dict) -> None:
         )
 
     async with tenant_session(tenant_id) as session:
-        # The AND form of this matches nothing; the fallback finds the fee chunk.
-        found, fallback_used = await keyword_search(
+        # The AND form of the whole question matches nothing. ANDing its SPECIFIC
+        # terms - 'fee' & 'full' & 'stack' & 'java' - matches the fee chunk
+        # exactly, so the broad OR fallback is never reached.
+        found, fallback_used, specific_used = await keyword_search(
             session,
             tenant_id=tenant_id,
             kb_id=kb_id,
@@ -617,7 +619,11 @@ async def test_a_natural_question_still_matches_by_keyword(owner: dict) -> None:
 
     assert found, "a natural-language question must still reach the keyword arm"
     assert found[0].chunk_id == ids["fee"]
-    assert fallback_used is True, "the OR fallback is what produced these rows"
+    assert specific_used is True, "the specific-terms AND query is what matched"
+    assert fallback_used is False, (
+        "the OR fallback must not run once an AND query has matched: an OR match "
+        "is weaker evidence, and the relevance gate treats the two differently"
+    )
 
 
 async def test_the_precise_and_query_is_preferred_when_it_matches(owner: dict) -> None:
@@ -649,7 +655,7 @@ async def test_the_precise_and_query_is_preferred_when_it_matches(owner: dict) -
         )
 
     async with tenant_session(tenant_id) as session:
-        found, fallback_used = await keyword_search(
+        found, fallback_used, _ = await keyword_search(
             session,
             tenant_id=tenant_id,
             kb_id=kb_id,

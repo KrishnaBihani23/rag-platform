@@ -243,3 +243,60 @@ def windows_exe_bytes() -> bytes:
     Renamed to .pdf by the test, this is the canonical "extension is a lie" case.
     """
     return b"MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xff\xff\x00\x00" + b"\x00" * 256
+
+
+def pdf_with_reversed_table_headers() -> bytes:
+    """An approval table whose column headers come out backwards.
+
+    Modelled on a real file: `AII_EOA_Approval_2026.pdf` on a college website put
+    its rotated column headers through extraction as `emiT traP/lluF`,
+    `devorppA ekatnI` and `noitaroballoC ngieroF`. The header cells are written
+    reversed and the body is written normally, because that is exactly the shape
+    the extractor sees - one column of a table backwards, everything else fine.
+    """
+    data = [
+        # "Course", "Full/Part Time", "Intake Approved", "Foreign Collaboration"
+        ["Course", "emiT traP/lluF", "devorppA ekatnI", "noitaroballoC ngieroF"],
+        ["Computer Engineering", "Full Time", "180", "No"],
+        ["Information Technology", "Full Time", "120", "No"],
+    ]
+
+    buffer = io.BytesIO()
+    pdf = canvas.Canvas(buffer, pagesize=A4)
+    pdf.setFont("Helvetica", 12)
+    pdf.drawString(
+        72,
+        PAGE_HEIGHT - 90,
+        "Extension of approval granted to the institute for the academic year.",
+    )
+    pdf.drawString(
+        72,
+        PAGE_HEIGHT - 110,
+        "The sanctioned intake for each programme is shown in the table below.",
+    )
+
+    left = 60.0
+    top = PAGE_HEIGHT - 160
+    row_height = 26.0
+    col_widths = [140.0, 110.0, 110.0, 130.0]
+    total_width = sum(col_widths)
+
+    pdf.setFont("Helvetica", 9)
+    for row_index, row in enumerate(data):
+        y = top - row_index * row_height
+        x = left
+        for col_index, cell in enumerate(row):
+            pdf.drawString(x + 3, y - 17, cell)
+            x += col_widths[col_index]
+
+    for row_index in range(len(data) + 1):
+        y = top - row_index * row_height
+        pdf.line(left, y, left + total_width, y)
+    x = left
+    for width in [0.0, *col_widths]:
+        x += width
+        pdf.line(x, top, x, top - len(data) * row_height)
+
+    pdf.showPage()
+    pdf.save()
+    return buffer.getvalue()

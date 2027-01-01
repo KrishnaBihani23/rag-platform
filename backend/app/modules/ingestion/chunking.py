@@ -415,3 +415,16 @@ def chunk_blocks(blocks: list[Block], config: ChunkingConfig | None = None) -> l
             )
 
     return chunks
+
+
+def chunk_flags(text: str) -> list[str]:
+    """The retrieval flags a freshly-built chunk should carry.
+
+    Currently one: `low_quality`, for text that did not survive extraction. Kept
+    here rather than in either insert path so the website pipeline and the file
+    pipeline cannot disagree about what counts.
+    """
+    from app.modules.ingestion.readability import is_low_quality
+    from app.modules.retrieval.hybrid import LOW_QUALITY_FLAG
+
+    return [LOW_QUALITY_FLAG] if is_low_quality(text) else []

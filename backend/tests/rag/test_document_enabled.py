@@ -107,7 +107,7 @@ async def _search(owner: dict[str, Any]) -> tuple[list[str], list[str], list[str
             query_vector=vector,
             limit=30,
         )
-        keyword, _ = await keyword_search(
+        keyword, _, _ = await keyword_search(
             session,
             tenant_id=tenant_id,
             kb_id=kb_id,

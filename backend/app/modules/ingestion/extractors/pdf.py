@@ -4,7 +4,7 @@ Licensing note: pdfplumber (MIT) and pypdfium2 (Apache/BSD) only. PyMuPDF is
 deliberately NOT used - it is AGPL, which would oblige us to publish the source of
 this service to anyone we serve.
 
-The hard part of a PDF is that it has no structure, only positioned glyphs. Four
+The hard part of a PDF is that it has no structure, only positioned glyphs. Five
 things are therefore reconstructed here:
 
   * Tables, via pdfplumber's ruling/alignment detection, emitted as markdown. The
@@ -19,6 +19,12 @@ things are therefore reconstructed here:
     neither "admission" nor "admis" ever matches.
   * Paragraphs: a line break inside a paragraph is a layout artefact, so lines are
     joined until a blank line or an obvious break.
+  * Character order. Some generators write rotated table headers as glyphs placed
+    right-to-left, and extraction then yields them backwards: a real AICTE
+    approval table produced `emiT traP/lluF` and `devorppA ekatnI`. Every line and
+    every table cell is checked against a bundled word list and reversed when that
+    reads far better. See `app/modules/ingestion/readability.py`; the repair count
+    is reported in the document's metadata.
 
 Scanned PDFs (images with no text layer) cannot be handled at all; they are
 detected up front and rejected with a message a non-technical user can act on.
@@ -31,11 +37,17 @@ import io
 import logging
 import re
 from collections import Counter
+from dataclasses import dataclass
 from typing import Any, BinaryIO
 
 import pdfplumber
 import structlog
 
+from app.modules.ingestion.readability import (
+    has_enough_tokens,
+    readability,
+    repair_reversed,
+)
 from app.modules.ingestion.types import Block, BlockType, ExtractedDocument, ExtractionError
 
 logger = structlog.get_logger(__name__)
@@ -70,19 +82,76 @@ _PAGE_NUMBER_RE = re.compile(
 # A bullet or numbered list item.
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-*\u2022\u25cf\u25aa\u2023\u2043]|\d{1,2}[.)])\s+")
 
+# A pdfplumber page scoring below this is retried with pypdfium2. The two
+# libraries reconstruct text from the same glyphs by different rules, and on a
+# page with an unusual font encoding one of them routinely succeeds where the
+# other produces mojibake. Only the loser's text is discarded.
+POOR_PAGE_SCORE = 0.55
+# ...and the retry only wins if it is clearly better, for the same reason
+# reversal does: a marginal difference is chance, and swapping extractors loses
+# the table structure pdfplumber found.
+RETRY_MIN_GAIN = 0.15
+
 # pdfminer (under pdfplumber) logs a warning per unusual glyph on some files.
 logging.getLogger("pdfminer").setLevel(logging.ERROR)
 
 
-def _rows_to_markdown(rows: list[list[str | None]]) -> str:
+@dataclass
+class ExtractionStats:
+    """What the quality passes had to repair, reported in document metadata.
+
+    Counted rather than merely logged because a PDF needing fifty repairs is a
+    PDF worth looking at by hand, and the owner's "why does this answer look
+    strange" is otherwise unanswerable.
+    """
+
+    reversed_lines: int = 0
+    reversed_cells: int = 0
+    pages_reextracted: int = 0
+
+    @property
+    def total_repairs(self) -> int:
+        return self.reversed_lines + self.reversed_cells
+
+
+def _repair_lines(text: str, stats: ExtractionStats) -> str:
+    """Reverses any line of `text` that reads better backwards.
+
+    Per line, never per page: a PDF with one rotated header column has exactly
+    that column reversed, and reversing the page would destroy everything else.
+    """
+    out: list[str] = []
+    for line in text.split("\n"):
+        repaired, changed = repair_reversed(line)
+        if changed:
+            stats.reversed_lines += 1
+        out.append(repaired)
+    return "\n".join(out)
+
+
+def _rows_to_markdown(rows: list[list[str | None]], stats: ExtractionStats) -> str:
     """Renders a pdfplumber table as a markdown table.
 
     The first row becomes the header. Cells are flattened to one line because a
     markdown table cell cannot contain a newline.
+
+    Each cell is checked for reversal independently. That is the level the bug
+    occurs at: in the observed case exactly three HEADER cells of one table were
+    backwards and every data cell was fine, and the header cells are the ones
+    that say what the numbers mean.
     """
-    cleaned = [
-        [" ".join((cell or "").split()) for cell in row] for row in rows if any(c for c in row)
-    ]
+    cleaned = []
+    for row in rows:
+        if not any(c for c in row):
+            continue
+        out_row = []
+        for cell in row:
+            flattened = " ".join((cell or "").split())
+            repaired, changed = repair_reversed(flattened)
+            if changed:
+                stats.reversed_cells += 1
+            out_row.append(repaired)
+        cleaned.append(out_row)
     if not cleaned:
         return ""
 
@@ -220,12 +289,22 @@ def _blocks_from_page_text(text: str, page_number: int) -> list[Block]:
     return blocks
 
 
-def _page_text_with_fallback(page: Any, raw_bytes: bytes, index: int) -> tuple[str, list[Block]]:
-    """A page's prose and its table blocks, falling back to pypdfium2 on failure.
+def _page_text_with_fallback(
+    page: Any, raw_bytes: bytes, index: int, stats: ExtractionStats
+) -> tuple[str, list[Block]]:
+    """A page's prose and its table blocks, falling back to pypdfium2.
 
-    pdfplumber raises on a minority of real-world pages (broken font programs,
-    malformed content streams). One bad page should cost its tables, not the whole
-    document, so the fallback gives up on structure and takes plain text.
+    Two different fallbacks, for two different failures:
+
+    * pdfplumber RAISES on a minority of real-world pages (broken font programs,
+      malformed content streams). One bad page should cost its tables, not the
+      whole document, so we take plain text and give up on structure.
+    * pdfplumber SUCCEEDS but returns text that does not read as language. That is
+      the more dangerous case, because nothing fails and the rubbish is indexed.
+      The page is re-extracted with pypdfium2 and the better-scoring text kept.
+      Tables are kept either way: a table's cells are scored and repaired in
+      `_rows_to_markdown`, and pypdfium2 finds no tables at all, so discarding
+      them would trade one problem for a worse one.
     """
     try:
         tables = page.find_tables()
@@ -233,12 +312,27 @@ def _page_text_with_fallback(page: Any, raw_bytes: bytes, index: int) -> tuple[s
         table_blocks = [
             Block(type="table", text=markdown, page=index + 1)
             for table in tables
-            if (markdown := _rows_to_markdown(table.extract()))
+            if (markdown := _rows_to_markdown(table.extract(), stats))
         ]
-        return _words_outside(page, boxes), table_blocks  # type: ignore[arg-type]
+        prose = _words_outside(page, boxes)  # type: ignore[arg-type]
     except Exception as exc:  # noqa: BLE001 - any pdfplumber failure, by design
         logger.warning("pdf_page_fallback", page=index + 1, error=str(exc))
-        return _pypdfium_page_text(raw_bytes, index), []
+        return _repair_lines(_pypdfium_page_text(raw_bytes, index), stats), []
+
+    prose = _repair_lines(prose, stats)
+    score = readability(prose)
+    if has_enough_tokens(prose) and score < POOR_PAGE_SCORE:
+        alternative = _repair_lines(_pypdfium_page_text(raw_bytes, index), stats)
+        if readability(alternative) - score >= RETRY_MIN_GAIN:
+            logger.info(
+                "pdf_page_reextracted",
+                page=index + 1,
+                pdfplumber_score=round(score, 2),
+                pypdfium_score=round(readability(alternative), 2),
+            )
+            stats.pages_reextracted += 1
+            return alternative, table_blocks
+    return prose, table_blocks
 
 
 def _pypdfium_page_text(raw_bytes: bytes, index: int) -> str:
@@ -283,8 +377,9 @@ def extract_pdf(stream: BinaryIO, *, filename: str | None = None) -> ExtractedDo
         header_bands: list[list[str]] = []
         footer_bands: list[list[str]] = []
 
+        stats = ExtractionStats()
         for index, page in enumerate(pages):
-            text, tables = _page_text_with_fallback(page, raw_bytes, index)
+            text, tables = _page_text_with_fallback(page, raw_bytes, index, stats)
             page_texts.append(text)
             page_tables.append(tables)
             header: list[str] = []
@@ -324,6 +419,9 @@ def extract_pdf(stream: BinaryIO, *, filename: str | None = None) -> ExtractedDo
                 "page_count": len(pages),
                 "repeated_lines_removed": sorted(repeated),
                 "empty_pages": empty_pages,
+                "reversed_lines_repaired": stats.reversed_lines,
+                "reversed_cells_repaired": stats.reversed_cells,
+                "pages_reextracted": stats.pages_reextracted,
             },
         )
     finally:

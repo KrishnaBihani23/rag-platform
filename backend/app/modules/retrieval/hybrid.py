@@ -48,6 +48,15 @@ logger = structlog.get_logger(__name__)
 # The flag is set on day 19; filtering for it now means that work needs no change
 # here, and an empty flag set costs nothing.
 INJECTION_FLAG = "injection_suspect"
+# Chunks whose text did not survive extraction - reversed glyph order that could
+# not be repaired, mojibake from a broken font encoding. They are kept in the
+# library so the owner can SEE that a file came out badly, and excluded from
+# retrieval so the model is never asked to answer from them. On the real case
+# this was written for, two of five context slots in one answer were such text.
+LOW_QUALITY_FLAG = "low_quality"
+# One array, one `&&` overlap test: adding a third reason to exclude a chunk
+# should not mean editing two SQL strings and hoping both were found.
+EXCLUDED_FLAGS = [INJECTION_FLAG, LOW_QUALITY_FLAG]
 
 
 @dataclass
@@ -96,6 +105,12 @@ class RetrievalResult:
     # by how many content words a chunk happens to contain, which is a weaker
     # signal than an AND match and worth knowing about when reading an eval.
     keyword_fallback_used: bool = False
+    # True when the hits came from ANDing the query's SPECIFIC terms - content
+    # words with the everywhere-words ("college", "course", "student") removed.
+    # Still AND semantics, so still evidence the corpus contains those exact
+    # words; see the relevance gate, which rescues a low-similarity question on
+    # precisely this signal.
+    specific_terms_used: bool = False
 
     @property
     def retrieval_ms(self) -> int:
@@ -129,7 +144,7 @@ _DENSE_SQL = text(
       AND c.embedding IS NOT NULL
       AND d.deleted_at IS NULL
       AND d.enabled
-      AND NOT (c.flags @> ARRAY[:injection_flag]::text[])
+      AND NOT (c.flags && CAST(:excluded_flags AS text[]))
     ORDER BY c.embedding <=> CAST(:query_vector AS vector)
     LIMIT :limit
     """
@@ -162,7 +177,7 @@ _KEYWORD_SQL_TEMPLATE = """
       AND c.index_version = :index_version
       AND d.deleted_at IS NULL
       AND d.enabled
-      AND NOT (c.flags @> ARRAY[:injection_flag]::text[])
+      AND NOT (c.flags && CAST(:excluded_flags AS text[]))
       AND c.tsv @@ websearch_to_tsquery('simple', :query)
     ORDER BY ts_rank_cd(c.tsv, websearch_to_tsquery('simple', :query)) DESC
     LIMIT :limit
@@ -301,7 +316,11 @@ def content_terms(query: str) -> list[str]:
     for raw in _WORD_RE.findall(query.lower()):
         if raw.isdigit() or raw not in _STOPWORDS and len(raw) > 2:
             terms.append(raw)
-    # Deduplicated with order preserved, so the query is deterministic.
+    return _unique(terms)
+
+
+def _unique(terms: list[str]) -> list[str]:
+    """Deduplicated with order preserved, so a built query is deterministic."""
     seen: set[str] = set()
     unique: list[str] = []
     for term in terms:
@@ -309,6 +328,97 @@ def content_terms(query: str) -> list[str]:
             seen.add(term)
             unique.append(term)
     return unique
+
+
+# Words that are real content words but appear on nearly every page of an
+# institute's corpus, so matching one is no evidence that the corpus answers the
+# question. "Is there a hostel at the college" must be rescued on `hostel`, not on
+# `college`; "what is the weather in Pune" must NOT be rescued on `pune` just
+# because the address mentions Pune on every page.
+_GENERIC_DOMAIN_WORDS: frozenset[str] = frozenset(
+    {
+        "college",
+        "colleges",
+        "institute",
+        "institution",
+        "institutions",
+        "university",
+        "campus",
+        "school",
+        "academy",
+        "centre",
+        "center",
+        "course",
+        "courses",
+        "programme",
+        "programmes",
+        "program",
+        "programs",
+        "student",
+        "students",
+        "details",
+        "detail",
+        "information",
+        "info",
+        "kindly",
+        "regarding",
+        "related",
+        "year",
+        "years",
+        "new",
+        "good",
+        "best",
+        "also",
+        "one",
+        "more",
+        "other",
+        "such",
+        "very",
+        "like",
+        "just",
+        "now",
+        "here",
+        "there",
+        "thing",
+        "things",
+        "aapka",
+        "aapke",
+        "aapki",
+        "tumhara",
+        "tumhare",
+        "mera",
+        "mere",
+        "wala",
+        "wale",
+        "mahavidyalaya",
+    }
+)
+
+
+def specific_terms(query: str) -> list[str]:
+    """Content terms minus the words that appear everywhere in this domain.
+
+    Deliberately conservative: if removing the generic words leaves nothing, the
+    generic words ARE the query ("tell me about the college") and the full
+    content-term list is returned rather than an empty one. An empty specific
+    list would otherwise silently disable the keyword arm for exactly the vaguest
+    questions, which are the ones that most need a broad match.
+    """
+    terms = content_terms(query)
+    specific = [term for term in terms if term not in _GENERIC_DOMAIN_WORDS]
+    return specific or terms
+
+
+def all_terms_query(query: str) -> str:
+    """The query's specific terms, ANDed, quoted for websearch_to_tsquery.
+
+    Quoted individually so a term containing punctuation cannot change the
+    query's structure. Returns "" when there is nothing specific to search for.
+    """
+    terms = specific_terms(query)
+    if not terms:
+        return ""
+    return " ".join(f'"{term}"' for term in terms)
 
 
 def any_term_query(query: str) -> str | None:
@@ -359,7 +469,7 @@ async def dense_search(
                 "kb_id": str(kb_id),
                 "index_version": index_version,
                 "query_vector": str(query_vector),
-                "injection_flag": INJECTION_FLAG,
+                "excluded_flags": EXCLUDED_FLAGS,
                 "limit": limit,
             },
         )
@@ -384,27 +494,41 @@ async def keyword_search(
     index_version: int,
     query: str,
     limit: int,
-) -> tuple[list[Candidate], bool]:
+) -> tuple[list[Candidate], bool, bool]:
     """Full-text search over the generated tsvector column.
 
     Tries the precise AND query first and falls back to OR when it finds nothing;
     see the note above _KEYWORD_SQL_TEMPLATE for why that fallback is not
     optional.
 
-    Returns the candidates and whether the OR fallback was the one that produced
-    them.
+    Returns the candidates, whether the OR fallback produced them, and whether the
+    specific-terms AND query did.
     """
     params = {
         "tenant_id": str(tenant_id),
         "kb_id": str(kb_id),
         "index_version": index_version,
         "query": query,
-        "injection_flag": INJECTION_FLAG,
+        "excluded_flags": EXCLUDED_FLAGS,
         "limit": limit,
     }
 
     rows = (await session.execute(_KEYWORD_SQL, params)).all()
     fallback_used = False
+    specific_used = False
+
+    if not rows:
+        # Step two, between the precise AND and the broad OR: AND the query's
+        # SPECIFIC terms. "Is there a hostel at the college" ANDs to nothing
+        # because no chunk contains "is", but 'hostel' on its own matches the
+        # hostel page exactly. Still AND semantics, so a match is still proof the
+        # corpus contains every one of those words - which is what lets the
+        # relevance gate treat it as a rescue.
+        narrowed = all_terms_query(query)
+        if narrowed and narrowed != query:
+            rows = (await session.execute(_KEYWORD_SQL, {**params, "query": narrowed})).all()
+            specific_used = bool(rows)
+
     if not rows:
         fallback = any_term_query(query)
         if fallback:
@@ -417,7 +541,7 @@ async def keyword_search(
         candidate.keyword_rank = position
         candidate.keyword_score = float(row._mapping["rank"])
         candidates.append(candidate)
-    return candidates, fallback_used
+    return candidates, fallback_used, specific_used
 
 
 def reciprocal_rank_fusion(
@@ -494,7 +618,11 @@ async def hybrid_search(
 
     started = time.monotonic()
     with recorder.observe("retrieve_keyword") as step:
-        result.keyword, result.keyword_fallback_used = await keyword_search(
+        (
+            result.keyword,
+            result.keyword_fallback_used,
+            result.specific_terms_used,
+        ) = await keyword_search(
             session,
             tenant_id=tenant_id,
             kb_id=kb_id,
@@ -507,6 +635,7 @@ async def hybrid_search(
             limit=settings.retrieval_keyword_k,
             returned=len(result.keyword),
             fallback_used=result.keyword_fallback_used,
+            specific_terms_used=result.specific_terms_used,
         )
 
     started = time.monotonic()
