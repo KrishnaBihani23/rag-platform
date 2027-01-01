@@ -29,7 +29,7 @@ import hashlib
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 from uuid import UUID, uuid4
 
 import structlog
@@ -49,6 +49,7 @@ from app.modules.ingestion.filetypes import (
     UnsupportedFileType,
     detect_kind,
 )
+from app.modules.ingestion.jobs import JobSummary, job_summary
 from app.modules.ingestion.models import Chunk, Document, IngestionJob, KnowledgeBase, Source
 from app.modules.ingestion.storage import build_object_key, get_file_storage
 
@@ -119,21 +120,6 @@ class DocumentPage(BaseModel):
     # Shown as "in your chatbot", which would be a lie if it counted documents
     # the customer has switched off.
     answerable_chunk_count: int = 0
-
-
-class JobSummary(BaseModel):
-    id: UUID
-    type: str
-    status: str
-    document_id: UUID | None
-    stats: dict[str, Any] | None
-    error: str | None
-    # `error` is stored as "code: message"; the dashboard shows only the message.
-    error_message: str | None = None
-    cancel_requested: bool = False
-    started_at: datetime | None
-    finished_at: datetime | None
-    created_at: datetime
 
 
 class DocumentDetail(DocumentSummary):
@@ -281,25 +267,6 @@ async def _latest_job(db: AsyncSession, document_id: UUID) -> IngestionJob | Non
         .limit(1)
     )
     return job
-
-
-def _job_summary(job: IngestionJob) -> JobSummary:
-    message = None
-    if job.error:
-        message = job.error.split(": ", 1)[1] if ": " in job.error else job.error
-    return JobSummary(
-        id=job.id,
-        type=job.type,
-        status=job.status,
-        document_id=job.document_id,
-        stats=dict(job.stats) if job.stats else None,
-        error=job.error,
-        error_message=message,
-        cancel_requested=bool(job.cancel_requested),
-        started_at=job.started_at,
-        finished_at=job.finished_at,
-        created_at=job.created_at,
-    )
 
 
 def _document_summary(
@@ -580,7 +547,7 @@ async def get_document(document_id: UUID, db: TenantDb) -> DocumentDetail:
         **summary.model_dump(),
         kb_id=document.kb_id,
         source_id=document.source_id,
-        latest_job=_job_summary(job) if job else None,
+        latest_job=job_summary(job) if job else None,
     )
 
 
@@ -648,7 +615,7 @@ async def get_job(job_id: UUID, db: TenantDb) -> JobSummary:
     job = await db.scalar(select(IngestionJob).where(IngestionJob.id == job_id))
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
-    return _job_summary(job)
+    return job_summary(job)
 
 
 # --- writes -----------------------------------------------------------------------

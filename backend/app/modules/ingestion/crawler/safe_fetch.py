@@ -42,10 +42,12 @@ a 2 GB "HTML page" is a denial of service whether or not it is an SSRF.
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import re
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Final
 from urllib.parse import urlsplit, urlunsplit
@@ -228,12 +230,55 @@ def _coerce_numeric_host(host: str) -> str | None:
     return str(ipaddress.IPv4Address(value))
 
 
-def resolve_host(host: str) -> list[str]:
-    """Every address `host` resolves to. Raises UnsafeUrl if it resolves to none."""
+# A resolver failure is not one thing. EAI_NONAME / EAI_NODATA mean the name does
+# not exist, which will be just as true on the third attempt. Everything else -
+# SERVFAIL, a timeout talking to the resolver, a temporary network outage - is
+# worth retrying, and was not being retried: a laptop waking from sleep marked 22
+# pages of a real crawl as permanently failed, including cdnjs.cloudflare.com and
+# google.com. Those hosts plainly exist.
+_PERMANENT_DNS_ERRNOS: Final[frozenset[int]] = frozenset(
+    value
+    for value in (
+        getattr(socket, "EAI_NONAME", None),
+        getattr(socket, "EAI_NODATA", None),
+        # Windows reports a missing name as WSAHOST_NOT_FOUND (11001).
+        11001,
+    )
+    if isinstance(value, int)
+)
+
+DNS_PERMANENT_REASON: Final[str] = "dns_nxdomain"
+DNS_TRANSIENT_REASON: Final[str] = "dns_unavailable"
+
+# One crawl resolves the same handful of hosts hundreds of times: every page of
+# the site, plus every sub-request Chromium's route handler screens. A ContextVar
+# rather than a global dict so the cache lives exactly as long as one crawl and
+# two concurrent crawls cannot see each other's answers; the crawl's tasks inherit
+# it, Playwright's route handler included.
+_dns_cache: ContextVar[dict[str, list[str] | UnsafeUrl] | None] = ContextVar(
+    "crawl_dns_cache", default=None
+)
+
+
+@contextlib.contextmanager
+def dns_cache_scope() -> Iterator[None]:
+    """Caches DNS answers - successes AND failures - for the duration of a crawl."""
+    token = _dns_cache.set({})
+    try:
+        yield
+    finally:
+        _dns_cache.reset(token)
+
+
+def _resolve_uncached(host: str) -> list[str]:
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
     except socket.gaierror as exc:
-        raise UnsafeUrl("dns_failed", f"Could not resolve {host!r}.") from exc
+        permanent = exc.errno in _PERMANENT_DNS_ERRNOS
+        raise UnsafeUrl(
+            DNS_PERMANENT_REASON if permanent else DNS_TRANSIENT_REASON,
+            f"Could not resolve {host!r}.",
+        ) from exc
 
     addresses = []
     for info in infos:
@@ -241,7 +286,37 @@ def resolve_host(host: str) -> list[str]:
         if address not in addresses:
             addresses.append(address)
     if not addresses:
-        raise UnsafeUrl("dns_failed", f"Could not resolve {host!r}.")
+        # Resolved to nothing at all: that is the name having no address, which is
+        # a property of the name, not of the moment.
+        raise UnsafeUrl(DNS_PERMANENT_REASON, f"Could not resolve {host!r}.")
+    return addresses
+
+
+def resolve_host(host: str) -> list[str]:
+    """Every address `host` resolves to. Raises UnsafeUrl if it resolves to none.
+
+    Inside `dns_cache_scope()` the answer is remembered for the rest of the crawl.
+    A transient failure is deliberately NOT cached: caching it would turn one
+    unlucky moment into a whole crawl's worth of failures, which is the bug this
+    was written for.
+    """
+    cache = _dns_cache.get()
+    if cache is not None:
+        cached = cache.get(host)
+        if isinstance(cached, UnsafeUrl):
+            raise cached
+        if cached is not None:
+            return list(cached)
+
+    try:
+        addresses = _resolve_uncached(host)
+    except UnsafeUrl as exc:
+        if cache is not None and exc.reason == DNS_PERMANENT_REASON:
+            cache[host] = exc
+        raise
+
+    if cache is not None:
+        cache[host] = addresses
     return addresses
 
 

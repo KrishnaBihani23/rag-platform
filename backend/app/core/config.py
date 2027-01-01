@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from functools import cached_property, lru_cache
 from typing import Any, Final
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # chunks.embedding's pgvector width. Changing this is a breaking schema change for
@@ -127,6 +127,23 @@ class Settings(BaseSettings):
     retrieval_min_dense_similarity: float = Field(
         default=0.40, ge=-1.0, le=1.0, alias="RETRIEVAL_MIN_DENSE_SIMILARITY"
     )
+    # Below this, refuse for free: no model call, no tokens. Above it but below
+    # the gate threshold is the SOFT zone, where the model is called and may
+    # refuse by itself.
+    #
+    # Calibrated the same way the threshold was - highest off-topic similarity
+    # plus a margin - and for the same corpus. A knowledge base that has been
+    # calibrated carries its own value in pipeline_config.gate_hard_floor and
+    # this is only the fallback. Zero or below disables the free refusal
+    # entirely, which is a legitimate setting for an owner who would rather pay
+    # four paise than ever refuse.
+    retrieval_hard_floor: float = Field(default=0.28, ge=-1.0, le=1.0, alias="RETRIEVAL_HARD_FLOOR")
+    # Whether a finished ingestion automatically recalibrates the knowledge base
+    # it belongs to. On in production; off in the test suite, where a crawl test
+    # would otherwise generate fifteen questions with the model and run a
+    # retrieval for each - minutes of work, and a provider call in a test that has
+    # no business making one. The "Recalibrate" button ignores this.
+    calibration_auto_enabled: bool = Field(default=True, alias="CALIBRATION_AUTO_ENABLED")
     rag_context_k: int = Field(default=5, alias="RAG_CONTEXT_K")
     rag_max_context_tokens: int = Field(default=3000, alias="RAG_MAX_CONTEXT_TOKENS")
     # How many previous user/assistant turns are loaded as memory.
@@ -230,18 +247,53 @@ class Settings(BaseSettings):
     crawler_connect_timeout: float = Field(default=5.0, alias="CRAWLER_CONNECT_TIMEOUT")
     crawler_read_timeout: float = Field(default=15.0, alias="CRAWLER_READ_TIMEOUT")
     crawler_max_body_mb: int = Field(default=5, alias="CRAWLER_MAX_BODY_MB")
-    crawler_max_depth: int = Field(default=4, alias="CRAWLER_MAX_DEPTH")
+    # Depth 5 rather than 4: on a college site without a sitemap the fee table is
+    # typically home -> academics -> department -> admissions -> fees, which is
+    # already four hops, and anything linked from there was unreachable.
+    crawler_max_depth: int = Field(default=5, alias="CRAWLER_MAX_DEPTH")
     crawler_max_redirects: int = Field(default=5, alias="CRAWLER_MAX_REDIRECTS")
     # Concurrent requests to ONE domain. Politeness, not throughput.
-    crawler_per_domain_concurrency: int = Field(default=3, alias="CRAWLER_PER_DOMAIN_CONCURRENCY")
+    crawler_per_domain_concurrency: int = Field(default=4, alias="CRAWLER_PER_DOMAIN_CONCURRENCY")
     # Floor on the gap between requests to one domain, whatever robots.txt says.
     crawler_min_delay_seconds: float = Field(default=0.5, alias="CRAWLER_MIN_DELAY_SECONDS")
-    crawler_max_linked_files: int = Field(default=20, alias="CRAWLER_MAX_LINKED_FILES")
+    # Colleges put the answers people actually ask for - fee structure, intake,
+    # the approval letter - in PDFs, and 20 was not enough to hold them: pict.edu
+    # alone links more than that behind view.php.
+    # Both spellings are accepted: CRAWLER_MAX_LINKED_FILES is what shipped and
+    # is in deployed .env files, CRAWL_MAX_LINKED_FILES is the name the rest of
+    # the crawl-budget settings use.
+    crawler_max_linked_files: int = Field(
+        default=40,
+        validation_alias=AliasChoices("CRAWL_MAX_LINKED_FILES", "CRAWLER_MAX_LINKED_FILES"),
+    )
     # Playwright is slow and heavy, so it is a fallback, not the default path.
     crawler_browser_enabled: bool = Field(default=True, alias="CRAWLER_BROWSER_ENABLED")
-    crawler_browser_timeout_ms: int = Field(default=20000, alias="CRAWLER_BROWSER_TIMEOUT_MS")
+    # 12 s, down from 20 s. Measured: the browser fallback was most of a 7 s
+    # median per page on a real college site, and a page that has not reached
+    # DOMContentLoaded in 12 s is not going to produce text worth the wait.
+    crawler_browser_timeout_ms: int = Field(default=12000, alias="CRAWLER_BROWSER_TIMEOUT_MS")
     # Below this many words, the HTTP fetch is assumed to be an empty SPA shell.
     crawler_browser_word_threshold: int = Field(default=200, alias="CRAWLER_BROWSER_WORD_THRESHOLD")
+    # How long to wait for the network to go quiet AFTER DOMContentLoaded. A page
+    # with polling or analytics never goes quiet, so this is a ceiling, not a
+    # target.
+    crawler_browser_idle_ms: int = Field(default=2000, alias="CRAWLER_BROWSER_IDLE_MS")
+    # Consecutive browser failures on one domain before we stop trying for the
+    # rest of that crawl. A site where Chromium times out once usually times out
+    # every time, and three 12 s waits is the most that guess is worth.
+    crawler_browser_failure_streak: int = Field(default=3, alias="CRAWLER_BROWSER_FAILURE_STREAK")
+    # What the Add-website form offers. NOT the plan limit: the plan limit is a
+    # ceiling, and defaulting to it meant a customer who wanted 30 pages started a
+    # 500-page crawl.
+    crawl_default_max_pages: int = Field(default=50, alias="CRAWL_DEFAULT_MAX_PAGES")
+    # Fetched pages per incremental build batch. Small enough that the "Added"
+    # counter moves visibly, large enough that boilerplate statistics and the
+    # embedding call both have something to work with.
+    crawl_build_batch_size: int = Field(default=10, alias="CRAWL_BUILD_BATCH_SIZE")
+    # Pages used to compute the site-wide boilerplate fingerprint before the first
+    # batch is built. Below this the "appears on more than half the pages" test is
+    # noise.
+    crawl_boilerplate_sample_pages: int = Field(default=15, alias="CRAWL_BOILERPLATE_SAMPLE_PAGES")
 
     @cached_property
     def crawler_allowed_ports_set(self) -> frozenset[int]:

@@ -19,15 +19,18 @@ from uuid import UUID
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.tenancy import tenant_session
 from app.modules.auth.deps import Principal, TenantDb, require_role
 from app.modules.billing.models import Plan, Subscription
+from app.modules.ingestion.crawler.coverage import coverage_summary
 from app.modules.ingestion.crawler.safe_fetch import UnsafeUrl, validate_url
-from app.modules.ingestion.crawler.urls import normalize_url
+from app.modules.ingestion.crawler.urls import CrawlScope, normalize_url
+from app.modules.ingestion.jobs import JobSummary, job_summary
 from app.modules.ingestion.models import (
     Chunk,
     CrawlPage,
@@ -66,6 +69,12 @@ REASON_LABELS: dict[str, str] = {
     "private_address": "Points to a private network",
     "internal_host": "Points to a private network",
     "dns_failed": "Web address could not be found",
+    "dns_nxdomain": "Web address could not be found",
+    "dns_unavailable": "Could not be reached just now",
+    "is_document": "Read as a document, not a web page",
+    "page_limit": "Found, but over the page limit",
+    "depth_limit": "Too deep in the website",
+    "different_website": "Not on your own website",
     "fetch_failed": "Could not be reached",
     "too_many_redirects": "Too many redirects",
 }
@@ -110,19 +119,6 @@ class WebsiteSourceRequest(BaseModel):
         return value
 
 
-class JobSummary(BaseModel):
-    id: UUID
-    type: str
-    status: str
-    stats: dict[str, Any] | None
-    error: str | None
-    error_message: str | None
-    cancel_requested: bool
-    started_at: datetime | None
-    finished_at: datetime | None
-    created_at: datetime
-
-
 class SourceSummary(BaseModel):
     id: UUID
     kb_id: UUID
@@ -130,7 +126,15 @@ class SourceSummary(BaseModel):
     url: str | None
     status: str
     crawl_config: dict[str, Any]
+    # ONE definition of each word, shared by the card, the drawer and the API.
+    # The old card said "78 pages in your chatbot - 63 pages added, some pages
+    # skipped", which was three numbers counting three different things and a
+    # fourth that was not a number. See crawler/coverage.py.
     document_count: int
+    web_page_count: int = 0
+    file_count: int = 0
+    skipped_count: int = 0
+    failed_count: int = 0
     last_synced_at: datetime | None
     created_at: datetime
     latest_job: JobSummary | None
@@ -156,6 +160,9 @@ class CrawlPageList(BaseModel):
     total: int
     limit: int
     offset: int
+    # Counts per reason in plain words, with the action that fixes each. Answers
+    # "why isn't my fee page in there?" without the owner reading 140 rows.
+    coverage: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class CrawlAccepted(BaseModel):
@@ -166,26 +173,37 @@ class CrawlAccepted(BaseModel):
     status: str
 
 
+class AddPagesRequest(BaseModel):
+    """Specific URLs to add to an existing website source.
+
+    Capped at 20 per request: this is "I know the page you missed", not a second
+    crawler. More than twenty means the crawl itself needs a higher page limit.
+    """
+
+    urls: list[str] = Field(min_length=1, max_length=20)
+
+
+class AddedPage(BaseModel):
+    url: str
+    status: str
+    reason: str | None = None
+    reason_label: str | None = None
+    document_id: UUID | None = None
+
+
+class AddPagesResult(BaseModel):
+    added: int
+    documents_queued: int
+    pages: list[AddedPage]
+
+
+class ReadMoreRequest(BaseModel):
+    """Raises the page limit and crawls again from where the last crawl stopped."""
+
+    max_pages: int = Field(ge=1, le=5000)
+
+
 # --- helpers ---------------------------------------------------------------
-
-
-def _job_summary(job: IngestionJob) -> JobSummary:
-    # `error` is stored as "code: message"; the dashboard wants the message.
-    message = None
-    if job.error:
-        message = job.error.split(": ", 1)[1] if ": " in job.error else job.error
-    return JobSummary(
-        id=job.id,
-        type=job.type,
-        status=job.status,
-        stats=dict(job.stats) if job.stats else None,
-        error=job.error,
-        error_message=message,
-        cancel_requested=bool(job.cancel_requested),
-        started_at=job.started_at,
-        finished_at=job.finished_at,
-        created_at=job.created_at,
-    )
 
 
 async def _latest_job_for_source(
@@ -280,7 +298,10 @@ async def create_website_source(
             )
 
         plan_limit = await _plan_max_pages(session)
-        requested = payload.max_pages or plan_limit or 50
+        # The DEFAULT is the configured starting point, not the plan ceiling.
+        # Defaulting to the ceiling meant an owner who wanted 30 pages started a
+        # 500-page crawl and then cancelled it.
+        requested = payload.max_pages or get_settings().crawl_default_max_pages
         if plan_limit is not None and requested > plan_limit:
             raise AppError(
                 status.HTTP_403_FORBIDDEN,
@@ -388,9 +409,35 @@ async def list_sources(kb_id: UUID, db: TenantDb) -> list[SourceSummary]:
     ).all()
     counts: dict[UUID, int] = {row[0]: int(row[1]) for row in count_rows}
 
+    # Web pages vs files, counted from the documents themselves rather than from
+    # the crawl ledger: the ledger belongs to one job, and the card is about what
+    # is in the chatbot right now - which includes documents from earlier crawls
+    # and anything uploaded by hand.
+    # The jsonb accessor is built ONCE and reused in both the select list and the
+    # GROUP BY. Writing `Document.metadata_["kind"].astext` twice produces two
+    # different bind parameters for the key, and Postgres then rejects the query
+    # because the grouped expression is not textually the one selected.
+    kind_expr = text("documents.metadata ->> 'kind'")
+    kind_rows = (
+        await db.execute(
+            select(Document.source_id, kind_expr, func.count())
+            .where(Document.kb_id == kb_id, Document.deleted_at.is_(None))
+            .group_by(Document.source_id, kind_expr)
+        )
+    ).all()
+    web_counts: dict[UUID, int] = {}
+    file_counts: dict[UUID, int] = {}
+    for source_id_value, kind, count in kind_rows:
+        bucket = web_counts if kind in ("html", "site_information") else file_counts
+        bucket[source_id_value] = bucket.get(source_id_value, 0) + int(count)
+
     summaries = []
     for source in sources:
         job = await _latest_job_for_source(db, source.id, source.type)
+        # Skipped and failed describe the LATEST crawl, not every crawl there has
+        # ever been, and the job already counted them - so they are read from its
+        # stats rather than re-aggregated out of the ledger.
+        skipped, failed = _skipped_and_failed(job)
         summaries.append(
             SourceSummary(
                 id=source.id,
@@ -400,12 +447,43 @@ async def list_sources(kb_id: UUID, db: TenantDb) -> list[SourceSummary]:
                 status=source.status,
                 crawl_config=dict(source.crawl_config or {}),
                 document_count=int(counts.get(source.id, 0)),
+                web_page_count=int(web_counts.get(source.id, 0)),
+                file_count=int(file_counts.get(source.id, 0)),
+                skipped_count=skipped,
+                failed_count=failed,
                 last_synced_at=source.last_synced_at,
                 created_at=source.created_at,
-                latest_job=_job_summary(job) if job else None,
+                latest_job=job_summary(job) if job else None,
             )
         )
     return summaries
+
+
+def _skipped_and_failed(job: IngestionJob | None) -> tuple[int, int]:
+    """(skipped, failed) from a crawl job's stats, in the shared vocabulary.
+
+    Duplicates count as skipped, because that is what they are to the owner: a
+    page we decided not to add. `is_document` does NOT count as skipped - it was
+    read, as a document, and appears in the documents figure instead. Counting it
+    twice is how "78 pages - 63 added, some skipped" came about.
+    """
+    stats = dict(job.stats or {}) if job else {}
+    skipped_map = stats.get("skipped_by_reason")
+    failed_map = stats.get("failed_by_reason")
+    skipped = 0
+    if isinstance(skipped_map, dict):
+        skipped = sum(
+            int(value)
+            for key, value in skipped_map.items()
+            if key not in ("is_document", "page_limit", "depth_limit")
+        )
+    duplicates = stats.get("duplicates")
+    if isinstance(duplicates, int):
+        skipped += duplicates
+    failed = 0
+    if isinstance(failed_map, dict):
+        failed = sum(int(value) for value in failed_map.values())
+    return skipped, failed
 
 
 @router.get("/sources/{source_id}/pages")
@@ -440,7 +518,22 @@ async def list_source_pages(
         .all()
     )
 
+    # Coverage is computed over the WHOLE ledger for this source, not the page of
+    # rows being returned: "120 pages over the limit" is the answer even when the
+    # reader is looking at rows 1-50.
+    reason_rows = (
+        await db.execute(
+            select(CrawlPage.reason, func.count())
+            .where(CrawlPage.source_id == source_id, CrawlPage.status != "indexed")
+            .group_by(CrawlPage.reason)
+        )
+    ).all()
+    coverage = coverage_summary(
+        {str(reason): int(count) for reason, count in reason_rows if reason}
+    )
+
     return CrawlPageList(
+        coverage=coverage,
         items=[
             CrawlPageSummary(
                 id=row.id,
@@ -464,9 +557,128 @@ async def list_source_pages(
     )
 
 
+@router.post("/sources/{source_id}/pages", status_code=status.HTTP_202_ACCEPTED)
+async def add_source_pages_endpoint(
+    source_id: UUID, payload: AddPagesRequest, principal: WriterPrincipal
+) -> CrawlAccepted:
+    """Adds specific pages to a website source, depth limit and page cap aside.
+
+    The answer to "why isn't my fee structure in there?" when the reason is that
+    it was six clicks deep or past the page limit. Every other rule still applies:
+    same site, the full SSRF validation, and the site's own robots.txt.
+
+    Runs as a job rather than inline because twenty URLs at one polite request
+    every half-second is half a minute of fetching, and the drawer already knows
+    how to show a job's ledger.
+    """
+    assert principal.tenant_id is not None
+    tenant_id = principal.tenant_id
+
+    async with tenant_session(tenant_id, principal.user_id) as session:
+        source = await _require_source(session, source_id)
+        if source.type != "website":
+            raise AppError(
+                status.HTTP_409_CONFLICT,
+                "not_a_website",
+                "Pages can only be added to a website source.",
+            )
+        if await _has_running_crawl(session, source_id):
+            raise AppError(
+                status.HTTP_409_CONFLICT,
+                "crawl_already_running",
+                "A crawl of this website is already running. Wait for it to finish, "
+                "or cancel it first.",
+            )
+
+        crawl_config = dict(source.crawl_config or {})
+        start_url = str(crawl_config.get("start_url") or source.url or "")
+        scope = CrawlScope(
+            start_url=start_url,
+            include_subdomains=bool(crawl_config.get("include_subdomains", False)),
+        )
+
+        # Both checks happen BEFORE anything is queued, so a wrong link is an
+        # error the owner can fix while looking at it rather than a job that
+        # fails in a minute's time.
+        cleaned: list[str] = []
+        for raw in payload.urls:
+            candidate = raw.strip()
+            if "://" not in candidate:
+                candidate = f"https://{candidate}"
+            try:
+                normalised = normalize_url(candidate)
+            except Exception as exc:  # noqa: BLE001
+                raise AppError(
+                    status.HTTP_400_BAD_REQUEST,
+                    "bad_url",
+                    f"{raw} is not a web address.",
+                    {"url": raw},
+                ) from exc
+            if not scope.is_same_site(normalised):
+                raise AppError(
+                    status.HTTP_400_BAD_REQUEST,
+                    "different_website",
+                    f"{raw} is not on {scope.start_host}. You can only add pages from "
+                    "your own website.",
+                    {"url": raw},
+                )
+            try:
+                validate_url(normalised, allow_private_host=True)
+            except UnsafeUrl as exc:
+                raise AppError(
+                    status.HTTP_400_BAD_REQUEST, exc.reason, exc.message, {"url": raw}
+                ) from exc
+            if normalised not in cleaned:
+                cleaned.append(normalised)
+
+        job = IngestionJob(
+            tenant_id=tenant_id,
+            source_id=source_id,
+            document_id=None,
+            type="add_pages",
+            status="queued",
+            stats=None,
+            error=None,
+            cancel_requested=False,
+        )
+        session.add(job)
+        await session.flush()
+        job_id = job.id
+
+    from app.workers.tasks.crawl import add_source_pages
+
+    add_source_pages.delay(str(tenant_id), str(source_id), str(job_id), cleaned)
+    logger.info(
+        "add_pages_queued",
+        tenant_id=str(tenant_id),
+        source_id=str(source_id),
+        job_id=str(job_id),
+        count=len(cleaned),
+    )
+
+    return CrawlAccepted(
+        source_id=source_id,
+        job_id=job_id,
+        url=start_url,
+        max_pages=len(cleaned),
+        status="queued",
+    )
+
+
 @router.post("/sources/{source_id}/recrawl", status_code=status.HTTP_202_ACCEPTED)
-async def recrawl_source(source_id: UUID, principal: WriterPrincipal) -> CrawlAccepted:
-    """Starts a fresh crawl of an existing website source."""
+async def recrawl_source(
+    source_id: UUID,
+    principal: WriterPrincipal,
+    payload: ReadMoreRequest | None = None,
+) -> CrawlAccepted:
+    """Starts a fresh crawl of an existing website source.
+
+    With `max_pages` this is the "Read more pages" action: the limit is raised and
+    the crawl runs again. It is not a resume - the frontier is rebuilt - but it is
+    not expensive either, because a page whose content hash and index version are
+    unchanged is neither re-chunked nor re-embedded, so the pages already added
+    cost one conditional fetch each and nothing else.
+    """
     assert principal.tenant_id is not None
     tenant_id = principal.tenant_id
 
@@ -503,7 +715,26 @@ async def recrawl_source(source_id: UUID, principal: WriterPrincipal) -> CrawlAc
         job_id = job.id
         start_url = str(crawl_config.get("start_url") or source.url or "")
         raw_max_pages = crawl_config.get("max_pages")
-        max_pages = int(raw_max_pages) if isinstance(raw_max_pages, int) else 50
+        max_pages = (
+            int(raw_max_pages)
+            if isinstance(raw_max_pages, int)
+            else get_settings().crawl_default_max_pages
+        )
+        if payload is not None:
+            plan_limit = await _plan_max_pages(session)
+            if plan_limit is not None and payload.max_pages > plan_limit:
+                raise AppError(
+                    status.HTTP_403_FORBIDDEN,
+                    "plan_limit_reached",
+                    f"Your plan allows {plan_limit} pages per website. Reduce the page "
+                    "limit or upgrade your plan.",
+                    {"max_pages": plan_limit},
+                )
+            max_pages = payload.max_pages
+            crawl_config["max_pages"] = max_pages
+            await session.execute(
+                update(Source).where(Source.id == source_id).values(crawl_config=crawl_config)
+            )
 
     from app.workers.tasks.crawl import crawl_website
 
@@ -545,7 +776,7 @@ async def cancel_job(job_id: UUID, principal: WriterPrincipal) -> JobSummary:
         await session.flush()
         job = await session.scalar(select(IngestionJob).where(IngestionJob.id == job_id))
         assert job is not None
-        summary = _job_summary(job)
+        summary = job_summary(job)
 
     logger.info("job_cancel_requested", job_id=str(job_id))
     return summary

@@ -79,6 +79,15 @@ class IngestionJob(UUIDPKMixin, TimestampMixin, Base):
     # for any INSERT that omits the column, and the database's own DEFAULT false
     # never applies - a NotNullViolation rather than the obvious fallback.
     cancel_requested: Mapped[bool] = mapped_column(default=False)
+    # Coarse progress, written by the worker as it moves through a crawl. The
+    # counters are denormalised on purpose: the dashboard polls this one row
+    # every 3 s, and deriving them from crawl_pages would be three aggregate
+    # scans per poll per viewer.
+    stage: Mapped[str | None]
+    pages_found: Mapped[int] = mapped_column(default=0)
+    pages_read: Mapped[int] = mapped_column(default=0)
+    pages_added: Mapped[int] = mapped_column(default=0)
+    pages_target: Mapped[int | None]
 
 
 class Document(UUIDPKMixin, TimestampMixin, Base):
@@ -186,3 +195,9 @@ class CrawlPage(UUIDPKMixin, TimestampMixin, Base):
     document_id: Mapped[uuid.UUID | None]
     blocks: Mapped[list[dict[str, object]] | None] = mapped_column(JSONB)
     word_count: Mapped[int | None]
+    # Where the seconds went. Split three ways because the three have different
+    # fixes: fetch_ms is the network and the politeness delay, browser_ms is the
+    # Chromium fallback, extract_ms is our own parsing.
+    fetch_ms: Mapped[int | None]
+    browser_ms: Mapped[int | None]
+    extract_ms: Mapped[int | None]

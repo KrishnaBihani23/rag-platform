@@ -56,39 +56,104 @@ export function websiteErrorMessage(error: unknown): string {
   }
 }
 
+/**
+ * What the Add-website form offers.
+ *
+ * NOT the plan ceiling. Defaulting to the ceiling meant an owner who wanted
+ * thirty pages started a five-hundred-page crawl, watched it appear to do
+ * nothing, and cancelled it. Mirrors CRAWL_DEFAULT_MAX_PAGES on the backend.
+ */
+export const CRAWL_DEFAULT_MAX_PAGES = 50;
+
+/**
+ * The highest page limit the field will accept.
+ *
+ * The real ceiling is the tenant's plan, and the backend refuses anything above
+ * it with a message naming the actual number - which is the check that matters.
+ * This is only the input's `max` attribute, so a number larger than any current
+ * plan is the right kind of wrong: the form never blocks a limit the plan would
+ * have allowed.
+ */
+export const PLAN_MAX_PAGES = 5000;
+
 export interface CrawlCounter {
   label: string;
   value: number;
 }
 
-/** The counters shown on the progress card, in the order a user reads them. */
-export function crawlCounters(stats: CrawlStats | null | undefined): CrawlCounter[] {
-  const safe = stats ?? {};
-  const sum = (record?: Record<string, number>) =>
-    Object.values(record ?? {}).reduce((total, value) => total + value, 0);
+/**
+ * The counters shown while a crawl runs.
+ *
+ * Read from the JOB's own fields rather than derived from `stats`, because
+ * `stats` is only written when the crawl finishes: during the run it is null, so
+ * every counter showed 0 for the whole crawl. That is the bug this replaces.
+ */
+export function crawlCounters(job: JobSummary | null | undefined): CrawlCounter[] {
   return [
-    { label: 'Found', value: safe.discovered ?? 0 },
-    { label: 'Read', value: (safe.fetched_http ?? 0) + (safe.fetched_browser ?? 0) },
-    { label: 'Added', value: safe.documents_indexed ?? 0 },
-    { label: 'Skipped', value: sum(safe.skipped_by_reason) + (safe.duplicates ?? 0) },
-    { label: 'Failed', value: sum(safe.failed_by_reason) },
+    { label: 'Found', value: job?.pages_found ?? 0 },
+    { label: 'Read', value: job?.pages_read ?? 0 },
+    { label: 'Added', value: job?.pages_added ?? 0 },
   ];
 }
 
-/** A short status line for a finished crawl. */
-export function crawlSummaryLine(job: JobSummary | null | undefined): string | null {
-  if (!job || isJobRunning(job)) return null;
-  const stats = (job.stats ?? {}) as CrawlStats;
-  const added = stats.documents_indexed ?? 0;
-  const unchanged = stats.documents_unchanged ?? 0;
+/**
+ * What the card says a crawl is doing, in the owner's words.
+ *
+ * "Reading pages (23 of 50)" rather than "reading_pages": the stage label comes
+ * from the backend so every client agrees, and the numbers are appended here
+ * because only the frontend knows how much room it has.
+ */
+export function crawlStageLine(job: JobSummary | null | undefined): string {
+  if (!job) return 'Starting\u2026';
+  const label = job.stage_label ?? 'Working\u2026';
+  if (job.stage === 'reading_pages' && job.pages_target) {
+    return `Reading pages (${job.pages_read} of ${job.pages_target})\u2026`;
+  }
+  return label;
+}
 
+/**
+ * A short status line for a finished crawl, in ONE vocabulary.
+ *
+ * The card used to read "78 pages in your chatbot - 63 pages added, some pages
+ * skipped": three numbers counting three different things and a fourth that was
+ * not a number at all. Now every word means exactly one thing - see
+ * crawler/coverage.py, which defines them once for the card, the drawer and the
+ * API alike.
+ */
+export function crawlSummaryLine(source: SourceSummary): string | null {
+  const job = source.latest_job;
+  if (!job || isJobRunning(job)) return null;
   if (job.status === 'failed') {
     return job.error_message ?? 'This crawl did not finish.';
   }
-  const parts = [`${added} page${added === 1 ? '' : 's'} added`];
-  if (unchanged) parts.push(`${unchanged} unchanged`);
-  if (job.status === 'partial') parts.push('some pages skipped');
-  return parts.join(', ');
+
+  const parts: string[] = [];
+  const pages = source.web_page_count;
+  const files = source.file_count;
+  parts.push(`${pages} web page${pages === 1 ? '' : 's'}`);
+  if (files) parts.push(`${files} document${files === 1 ? '' : 's'}`);
+  let line = `${parts.join(' + ')} in your chatbot`;
+  if (source.skipped_count) line += ` \u00b7 ${source.skipped_count} skipped`;
+  if (source.failed_count) line += ` \u00b7 ${source.failed_count} failed`;
+  if (job.status === 'cancelled') line += ' \u00b7 you stopped this crawl';
+  return line;
+}
+
+/** How many more pages were found but not read, if any. */
+export function pagesOverLimit(job: JobSummary | null | undefined): number {
+  const stats = (job?.stats ?? {}) as CrawlStats;
+  return stats.over_limit ?? 0;
+}
+
+/** Median seconds per page and the browser's share of it, when measured. */
+export function crawlSpeedLine(job: JobSummary | null | undefined): string | null {
+  const stats = (job?.stats ?? {}) as CrawlStats;
+  const timings = stats.timings;
+  if (!timings?.median_seconds) return null;
+  const browser = timings.browser_pages ?? 0;
+  const base = `${timings.median_seconds.toFixed(1)}s per page`;
+  return browser ? `${base} \u00b7 ${browser} needed a browser` : base;
 }
 
 export function hostOf(url: string | null): string {

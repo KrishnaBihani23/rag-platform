@@ -173,13 +173,22 @@ export type DocumentStatus = 'pending' | 'indexed' | 'failed' | 'deleted';
 export interface JobSummary {
   id: string;
   type: string;
-  status: 'queued' | 'running' | 'succeeded' | 'partial' | 'failed';
+  status: 'queued' | 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled';
   document_id?: string | null;
   stats: Record<string, unknown> | null;
   error: string | null;
   /** The message half of the stored "code: message"; already written for a reader. */
   error_message: string | null;
   cancel_requested: boolean;
+  /** Coarse progress, written by the worker. The first minute of a crawl without
+   *  a sitemap moves no counter at all, and a card reading 0/0/0 reads as stuck. */
+  stage: string | null;
+  /** Already in the owner's words; the backend owns the wording. */
+  stage_label: string | null;
+  pages_found: number;
+  pages_read: number;
+  pages_added: number;
+  pages_target: number | null;
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
@@ -199,6 +208,32 @@ export interface CrawlStats {
   embedded_tokens?: number;
   skipped_by_reason?: Record<string, number>;
   failed_by_reason?: Record<string, number>;
+  linked_files_found?: number;
+  over_limit?: number;
+  rebuilt_after_final_pass?: number;
+  site_info_blocks?: number;
+  coverage?: CoverageRow[];
+  timings?: {
+    pages?: number;
+    median_seconds?: number;
+    p90_seconds?: number;
+    mean_fetch_ms?: number;
+    mean_browser_ms?: number;
+    mean_extract_ms?: number;
+    browser_share?: number;
+    browser_pages?: number;
+  };
+}
+
+/** One row of the Coverage panel: why some pages are not in the chatbot, and what
+ *  the owner can do about it. The wording and the action come from the backend so
+ *  every client says the same thing. */
+export interface CoverageRow {
+  label: string;
+  bucket: 'skipped' | 'failed';
+  action: 'read_more_pages' | 'add_page' | 'retry' | 'upload_files' | null;
+  detail: string | null;
+  count: number;
 }
 
 export interface SourceSummary {
@@ -215,6 +250,13 @@ export interface SourceSummary {
     include_subdomains?: boolean;
   };
   document_count: number;
+  /** One definition of each word, shared by the card, the drawer and the API.
+   *  The card used to say "78 pages in your chatbot - 63 pages added, some pages
+   *  skipped": three numbers counting three different things. */
+  web_page_count: number;
+  file_count: number;
+  skipped_count: number;
+  failed_count: number;
   last_synced_at: string | null;
   created_at: string;
   latest_job: JobSummary | null;
@@ -308,6 +350,47 @@ export interface Page<T> {
   offset: number;
 }
 
+/** The crawl ledger, plus why the rest of the site is not in the chatbot. */
+export interface CrawlPageList extends Page<CrawlPageSummary> {
+  coverage: CoverageRow[];
+}
+
+/** One chunk in full, behind "Show full text" on a citation card. */
+export interface ChunkText {
+  chunk_id: string;
+  document_id: string;
+  title: string | null;
+  url: string | null;
+  filename: string | null;
+  heading_path: string | null;
+  page_start: number | null;
+  text: string;
+  token_count: number | null;
+  flags: string[];
+  /** Extraction produced text that does not read as language. Shown with a label
+   *  rather than hidden: the owner needs to see that a file came out badly. */
+  low_quality: boolean;
+}
+
+export type Strictness = 'auto' | 'strict' | 'balanced' | 'lenient';
+
+export interface StrictnessResponse {
+  strictness: string;
+  gate_threshold: number;
+  hard_floor: number;
+  calibration: {
+    gate_threshold?: number;
+    hard_floor?: number;
+    calibrated_at?: string;
+    bands_overlap?: boolean;
+    questions_generated?: number;
+    embedding_calls?: number;
+    groups?: { group: string; n: number; min: number | null; median: number | null; max: number | null }[];
+    answerable_below_threshold?: string[];
+    off_topic_above_floor?: string[];
+  } | null;
+}
+
 export interface UploadAccepted {
   document_id: string;
   job_id: string;
@@ -339,6 +422,15 @@ export interface WidgetConfigValues {
   suggested_questions: string[];
   lead_form: WidgetLeadForm;
   contact_phone: string | null;
+  /** What kind of institute this is: it chooses the default welcome message and
+   *  suggested questions, which are wrong in different ways for a college and a
+   *  coaching class. */
+  institute_type: 'college' | 'coaching' | 'training' | 'school' | 'other';
+  /** The institute's own name, and the other names its pages use for itself.
+   *  Read by retrieval, which substitutes them for "the college" before
+   *  embedding - see retrieval/query_rewrite.py. */
+  institute_name: string;
+  institute_aliases: string[];
 }
 
 export interface WidgetSettingsBody {
@@ -349,6 +441,9 @@ export interface WidgetSettingsBody {
 
 export interface WidgetSettings extends WidgetSettingsBody {
   bot_id: string;
+  /** The knowledge base this bot answers from. Answer strictness is calibrated
+   *  per knowledge base, because the thresholds are a property of the corpus. */
+  kb_id: string;
   site_key: string;
   institute_name: string;
   /** The exact <script> tag to paste, with this bot's key and the widget's origin. */
@@ -502,6 +597,9 @@ export interface Citation {
   page_start: number | null;
   heading_path: string | null;
   snippet: string;
+  /** The cited chunk, up to 1,000 characters, so "Show more" costs no request. */
+  expanded?: string;
+  chunk_id?: string | null;
 }
 
 /** One retrieved chunk behind an answer, as the debug panel shows it. */
@@ -604,6 +702,14 @@ export interface SearchDebugResult {
   rerank_min_score: number;
   best_rerank_score: number | null;
   would_answer: boolean;
+  gate_metric: string;
+  gate_value: number | null;
+  gate_threshold: number;
+  keyword_rescue: boolean;
+  /** refused / soft / pass. "The model was never called" and "the model was
+   *  called and refused by itself" look identical from outside. */
+  gate_zone: string;
+  gate_floor: number | null;
 }
 
 export const api = {
@@ -674,10 +780,28 @@ export const api = {
     if (params.status) query.set('status', params.status);
     query.set('limit', String(params.limit ?? 200));
     query.set('offset', String(params.offset ?? 0));
-    return apiRequest<Page<CrawlPageSummary>>(`/sources/${sourceId}/pages?${query}`);
+    return apiRequest<CrawlPageList>(`/sources/${sourceId}/pages?${query}`);
   },
-  recrawl: (sourceId: string) =>
-    apiRequest<CrawlAccepted>(`/sources/${sourceId}/recrawl`, { method: 'POST' }),
+  recrawl: (sourceId: string, maxPages?: number) =>
+    apiRequest<CrawlAccepted>(`/sources/${sourceId}/recrawl`, {
+      method: 'POST',
+      body: maxPages ? { max_pages: maxPages } : undefined,
+    }),
+  addSourcePages: (sourceId: string, urls: string[]) =>
+    apiRequest<CrawlAccepted>(`/sources/${sourceId}/pages`, {
+      method: 'POST',
+      body: { urls },
+    }),
+  chunkText: (chunkId: string) => apiRequest<ChunkText>(`/chunks/${chunkId}`),
+  strictness: (kbId: string) =>
+    apiRequest<StrictnessResponse>(`/knowledge-bases/${kbId}/strictness`),
+  setStrictness: (kbId: string, strictness: Strictness) =>
+    apiRequest<StrictnessResponse>(`/knowledge-bases/${kbId}/strictness`, {
+      method: 'PUT',
+      body: { strictness },
+    }),
+  recalibrate: (kbId: string) =>
+    apiRequest<{ status: string }>(`/knowledge-bases/${kbId}/recalibrate`, { method: 'POST' }),
   cancelJob: (jobId: string) => apiRequest<JobSummary>(`/jobs/${jobId}/cancel`, { method: 'POST' }),
   deleteSource: (sourceId: string) =>
     apiRequest<void>(`/sources/${sourceId}`, { method: 'DELETE' }),

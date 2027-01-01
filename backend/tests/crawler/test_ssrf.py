@@ -253,7 +253,12 @@ def test_an_unresolvable_host_is_rejected(monkeypatch: pytest.MonkeyPatch) -> No
 
     with pytest.raises(UnsafeUrl) as caught:
         validate_url("http://does-not-exist.invalid/")
-    assert caught.value.reason == "dns_failed"
+    # A resolver failure is classified now: a name that does not exist is
+    # permanent, anything else is a moment worth retrying. This test's resolver
+    # raises a bare gaierror with no errno, which is the "we do not know" case -
+    # and "we do not know" has to mean transient, because marking a live host
+    # permanently dead is the expensive mistake.
+    assert caught.value.reason == "dns_unavailable"
 
 
 # --- the kill switch ---------------------------------------------------------------

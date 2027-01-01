@@ -50,6 +50,14 @@ function job(status: JobSummary['status']): JobSummary {
     error: null,
     error_message: null,
     cancel_requested: false,
+    // An upload has no stages: those belong to a crawl, which is the only job
+    // whose first minute is invisible work.
+    stage: null,
+    stage_label: null,
+    pages_found: 0,
+    pages_read: 0,
+    pages_added: 0,
+    pages_target: null,
     started_at: null,
     finished_at: null,
     created_at: '2026-12-25T10:00:00Z',

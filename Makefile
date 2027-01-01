@@ -1,5 +1,6 @@
 .PHONY: up down logs migrate migrate-test test test-browser test-e2e lint format shell-db reset-db \
-	build-crawler demo-load fe-install fe-dev fe-test fe-build eval-gate eval-baseline
+	build-crawler demo-load fe-install fe-dev fe-test fe-build eval-gate eval-baseline \
+	eval-export eval-import
 
 -include .env
 export
@@ -68,6 +69,21 @@ demo-load:
 ##   make eval-gate DATASET=<uuid>
 eval-gate:
 	docker compose run --rm api python scripts/eval_gate.py --dataset "$(DATASET)" --label "pre-deploy"
+
+## Exports an approved eval dataset to JSON, so `reset-db` stops destroying it.
+## The questions are model-generated and the approvals are human, one item at a
+## time; all of it lived only in the dev database.
+##   make eval-export DATASET=<uuid> OUT=eval/demo-dataset.json
+eval-export:
+	docker compose run --rm api python scripts/eval_dataset.py export \
+		--dataset "$(DATASET)" --out "$(or $(OUT),eval/demo-dataset.json)"
+
+## Restores an exported dataset. Matching is by question text, so running it
+## twice is harmless.
+##   make eval-import KB=<uuid> IN=eval/demo-dataset.json
+eval-import:
+	docker compose run --rm api python scripts/eval_dataset.py import \
+		--kb "$(KB)" --in "$(or $(IN),eval/demo-dataset.json)"
 
 ## Writes the current numbers to eval/baseline.json, after a deliberate decision
 ## to accept them. Commit the result.

@@ -8,13 +8,17 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { api } from '@/lib/api';
-import type { CrawlPageStatus, SourceSummary } from '@/lib/api';
+import type { CoverageRow, CrawlPageStatus, SourceSummary } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import {
+  CRAWL_DEFAULT_MAX_PAGES,
   crawlCounters,
+  crawlSpeedLine,
+  crawlStageLine,
   crawlSummaryLine,
   hostOf,
   isJobRunning,
+  pagesOverLimit,
   websiteErrorMessage,
 } from '@/lib/websites';
 
@@ -23,10 +27,14 @@ import {
 export function AddWebsiteCard({
   kbId,
   defaultMaxPages,
+  planMaxPages,
   onAdded,
 }: {
   kbId: string;
+  /** What the field starts at. Deliberately NOT the plan ceiling. */
   defaultMaxPages: number;
+  /** The ceiling the plan allows; the backend refuses anything above it. */
+  planMaxPages: number;
   onAdded: () => void;
 }) {
   const [url, setUrl] = useState('');
@@ -97,10 +105,13 @@ export function AddWebsiteCard({
                 id="website-max-pages"
                 type="number"
                 min={1}
-                max={defaultMaxPages}
+                max={planMaxPages}
                 value={maxPages}
                 onChange={(event) => setMaxPages(event.target.value)}
               />
+              <p className="text-xs text-muted-foreground">
+                Start with {defaultMaxPages} pages. You can read more later.
+              </p>
             </div>
           </div>
 
@@ -184,7 +195,7 @@ function CrawlProgress({ source, onChanged }: { source: SourceSummary; onChanged
       <div className="flex flex-wrap items-center justify-between gap-3">
         <span className="flex items-center gap-2 text-sm font-medium text-sky-900">
           <Loader2 className="h-4 w-4 animate-spin" />
-          Reading {hostOf(source.url)}...
+          {crawlStageLine(job)}
         </span>
         <Button
           size="sm"
@@ -195,8 +206,9 @@ function CrawlProgress({ source, onChanged }: { source: SourceSummary; onChanged
           {job.cancel_requested ? 'Stopping...' : 'Cancel'}
         </Button>
       </div>
-      <dl className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-5">
-        {crawlCounters(job.stats).map((counter) => (
+      <p className="mt-1 text-xs text-sky-900/70">{hostOf(source.url)}</p>
+      <dl className="mt-3 grid grid-cols-3 gap-3">
+        {crawlCounters(job).map((counter) => (
           <div key={counter.label}>
             <dt className="text-xs text-sky-900/70">{counter.label}</dt>
             <dd className="text-lg font-semibold tabular-nums text-sky-900">{counter.value}</dd>
@@ -228,20 +240,172 @@ const PAGE_FILTERS: { value: string; label: string }[] = [
   { value: 'failed', label: 'Failed' },
 ];
 
+const ACTION_LABELS: Record<string, string> = {
+  read_more_pages: 'Read more pages',
+  add_page: 'Add a page',
+  retry: 'Read again',
+  upload_files: 'Upload the file instead',
+};
+
+/**
+ * Why the rest of the site is not in the chatbot, with what to do about it.
+ *
+ * The question an owner has after a crawl is never "how many" - it is "is my fee
+ * page in there, and if not, what do I do". So every row carries an action where
+ * one exists, and the wording comes from the backend so the card, the drawer and
+ * the API cannot disagree.
+ */
+function CoveragePanel({
+  coverage,
+  onAction,
+}: {
+  coverage: CoverageRow[];
+  onAction: (action: string) => void;
+}) {
+  if (coverage.length === 0) return null;
+  return (
+    <section className="border-b border-border p-4">
+      <h3 className="text-sm font-semibold">Coverage</h3>
+      <ul className="mt-2 space-y-2">
+        {coverage.map((row) => (
+          <li key={`${row.label}-${row.bucket}`} className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm">
+                <span
+                  className={cn(
+                    'mr-2 inline-flex min-w-6 justify-center rounded px-1.5 text-xs font-semibold tabular-nums',
+                    row.bucket === 'failed'
+                      ? 'bg-red-100 text-red-800'
+                      : 'bg-amber-100 text-amber-900',
+                  )}
+                >
+                  {row.count}
+                </span>
+                {row.label}
+              </p>
+              {row.detail && (
+                <p className="mt-0.5 text-xs text-muted-foreground">{row.detail}</p>
+              )}
+            </div>
+            {row.action && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="shrink-0"
+                onClick={() => onAction(row.action as string)}
+              >
+                {ACTION_LABELS[row.action] ?? 'Fix'}
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** "Missing an important page, like your fee structure? Paste its link here." */
+function AddPageForm({ source, onAdded }: { source: SourceSummary; onAdded: () => void }) {
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [queued, setQueued] = useState(false);
+
+  const add = useMutation({
+    mutationFn: () => api.addSourcePages(source.id, [url.trim()]),
+    onSuccess: () => {
+      setUrl('');
+      setError(null);
+      setQueued(true);
+      onAdded();
+    },
+    onError: (caught) => {
+      setQueued(false);
+      setError(websiteErrorMessage(caught));
+    },
+  });
+
+  return (
+    <form
+      className="border-b border-border p-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (url.trim()) add.mutate();
+      }}
+    >
+      <Label htmlFor={`add-page-${source.id}`} className="text-sm font-semibold">
+        Add a page
+      </Label>
+      <p className="mt-1 text-xs text-muted-foreground">
+        Missing an important page, like your fee structure? Paste its link here.
+      </p>
+      <div className="mt-2 flex gap-2">
+        <Input
+          id={`add-page-${source.id}`}
+          value={url}
+          placeholder={`${hostOf(source.url)}/fee-structure`}
+          onChange={(event) => {
+            setQueued(false);
+            setUrl(event.target.value);
+          }}
+        />
+        <Button type="submit" size="sm" disabled={!url.trim() || add.isPending}>
+          {add.isPending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+          Add
+        </Button>
+      </div>
+      {error && (
+        <Alert variant="destructive" className="mt-2">
+          {error}
+        </Alert>
+      )}
+      {queued && !error && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          Reading that page now. It will appear in the list in a moment.
+        </p>
+      )}
+    </form>
+  );
+}
+
 function PagesDrawer({
   source,
+  canWrite,
   onClose,
   onViewChunks,
+  onChanged,
 }: {
   source: SourceSummary;
+  canWrite: boolean;
   onClose: () => void;
   onViewChunks: (documentId: string) => void;
+  onChanged: () => void;
 }) {
   const [filter, setFilter] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
   const pages = useQuery({
     queryKey: ['source-pages', source.id, filter],
     queryFn: () => api.sourcePages(source.id, { status: filter || undefined }),
   });
+
+  const readMore = useMutation({
+    mutationFn: () =>
+      api.recrawl(
+        source.id,
+        (source.crawl_config.max_pages ?? CRAWL_DEFAULT_MAX_PAGES) + CRAWL_DEFAULT_MAX_PAGES,
+      ),
+    onSuccess: () => {
+      onChanged();
+      onClose();
+    },
+  });
+
+  const handleAction = (action: string) => {
+    if (action === 'read_more_pages' || action === 'retry') {
+      readMore.mutate();
+      return;
+    }
+    if (action === 'add_page') setAddOpen(true);
+  };
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end">
@@ -258,6 +422,13 @@ function PagesDrawer({
             <X className="h-5 w-5" />
           </button>
         </header>
+
+        {pages.data && (
+          <CoveragePanel coverage={pages.data.coverage} onAction={handleAction} />
+        )}
+        {canWrite && (addOpen || filter === '') && (
+          <AddPageForm source={source} onAdded={() => pages.refetch()} />
+        )}
 
         <div className="flex flex-wrap gap-1 border-b border-border p-3">
           {PAGE_FILTERS.map((item) => (
@@ -343,7 +514,8 @@ export function WebsiteList({
   const [error, setError] = useState<string | null>(null);
 
   const recrawl = useMutation({
-    mutationFn: (sourceId: string) => api.recrawl(sourceId),
+    mutationFn: ({ sourceId, maxPages }: { sourceId: string; maxPages?: number }) =>
+      api.recrawl(sourceId, maxPages),
     onSuccess: () => {
       setError(null);
       onChanged();
@@ -376,7 +548,9 @@ export function WebsiteList({
 
         {sources.map((source) => {
           const job = source.latest_job;
-          const summary = crawlSummaryLine(job);
+          const summary = crawlSummaryLine(source);
+          const overLimit = pagesOverLimit(job);
+          const speed = crawlSpeedLine(job);
           return (
             <div key={source.id} className="space-y-3 rounded-md border border-border p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -386,10 +560,12 @@ export function WebsiteList({
                     <span className="truncate">{hostOf(source.url)}</span>
                   </p>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {source.document_count} page{source.document_count === 1 ? '' : 's'} in your
-                    chatbot
-                    {summary ? ` · ${summary}` : ''}
+                    {summary ??
+                      `${source.web_page_count} web page${
+                        source.web_page_count === 1 ? '' : 's'
+                      } in your chatbot`}
                   </p>
+                  {speed && <p className="mt-0.5 text-xs text-muted-foreground">{speed}</p>}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   <Button size="sm" variant="ghost" onClick={() => setViewing(source)}>
@@ -402,7 +578,7 @@ export function WebsiteList({
                         variant="ghost"
                         aria-label={`Read ${hostOf(source.url)} again`}
                         disabled={recrawl.isPending || isJobRunning(job)}
-                        onClick={() => recrawl.mutate(source.id)}
+                        onClick={() => recrawl.mutate({ sourceId: source.id })}
                       >
                         <RefreshCw className="h-4 w-4" />
                       </Button>
@@ -424,6 +600,34 @@ export function WebsiteList({
               {job?.status === 'failed' && job.error_message && (
                 <Alert variant="warning">{job.error_message}</Alert>
               )}
+
+              {job?.status === 'cancelled' && job.error_message && (
+                <Alert>{job.error_message}</Alert>
+              )}
+
+              {overLimit > 0 && !isJobRunning(job) && canWrite && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-secondary/40 p-3">
+                  <p className="text-xs text-muted-foreground">
+                    {overLimit} more page{overLimit === 1 ? '' : 's'} were found but not read,
+                    because the crawl hit its page limit.
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={recrawl.isPending}
+                    onClick={() =>
+                      recrawl.mutate({
+                        sourceId: source.id,
+                        maxPages:
+                          (source.crawl_config.max_pages ?? CRAWL_DEFAULT_MAX_PAGES) +
+                          overLimit,
+                      })
+                    }
+                  >
+                    Read more pages
+                  </Button>
+                </div>
+              )}
             </div>
           );
         })}
@@ -432,7 +636,9 @@ export function WebsiteList({
       {viewing && (
         <PagesDrawer
           source={viewing}
+          canWrite={canWrite}
           onClose={() => setViewing(null)}
+          onChanged={onChanged}
           onViewChunks={(documentId) => {
             setViewing(null);
             onViewChunks(documentId);

@@ -99,7 +99,62 @@ _BINARY_EXTENSIONS: Final[frozenset[str]] = frozenset(
 )
 
 # Files we DO want, routed into the existing file pipeline.
-DOCUMENT_EXTENSIONS: Final[frozenset[str]] = frozenset({".pdf", ".docx"})
+DOCUMENT_EXTENSIONS: Final[frozenset[str]] = frozenset({".pdf", ".docx", ".doc"})
+
+# Content types that mean "this is a file, not a page", whatever the URL said.
+DOCUMENT_CONTENT_TYPES: Final[frozenset[str]] = frozenset(
+    {
+        "application/pdf",
+        "application/x-pdf",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    }
+)
+
+
+def looks_like_document_url(url: str) -> bool:
+    """True when `url` is a document, including one hidden behind a viewer script.
+
+    pict.edu publishes every PDF as `https://pict.edu/view.php?id=<name>.pdf`.
+    The path extension is `.php`, so extension matching alone calls it a web page,
+    the crawler hands it to Chromium, and Chromium waits out the full timeout on a
+    response that was a PDF all along. On that one site it cost twelve PDFs - the
+    fee structure and the AICTE approval among them - and several minutes of
+    browser timeouts.
+
+    So the query string counts too: any parameter VALUE ending in a document
+    extension means a document. Deliberately the value, not the parameter name -
+    `?id=`, `?file=`, `?f=`, `?download=` and `?doc=` are all in use, and the
+    filename is the one part that is consistent.
+    """
+    parts = urlsplit(url)
+    if _extension_of(url) in DOCUMENT_EXTENSIONS:
+        return True
+    for _key, value in parse_qsl(parts.query, keep_blank_values=True):
+        candidate = value.strip().lower()
+        # Strip anything after the extension: `?id=fees.pdf&v=2` arrives as one
+        # value only when the site does not encode the ampersand, but
+        # `?file=/docs/fees.pdf#page=3` does happen.
+        for extension in DOCUMENT_EXTENSIONS:
+            if candidate.endswith(extension) or f"{extension}?" in candidate:
+                return True
+    return False
+
+
+def document_content_type(content_type: str | None, disposition: str | None) -> bool:
+    """True when the RESPONSE says file, even though the URL said page.
+
+    Needed for viewers that carry no filename at all (`download.php?id=4821`):
+    the only evidence is Content-Type, or a Content-Disposition naming a .pdf.
+    """
+    if content_type and content_type.split(";", 1)[0].strip().lower() in DOCUMENT_CONTENT_TYPES:
+        return True
+    if disposition and "attachment" in disposition.lower():
+        lowered = disposition.lower()
+        if any(f"{extension}" in lowered for extension in DOCUMENT_EXTENSIONS):
+            return True
+    return False
+
 
 # Path fragments that are never useful reference material and are often infinite
 # or personalised.
@@ -245,7 +300,7 @@ class CrawlScope:
     # --- filtering -------------------------------------------------------
 
     def is_document_link(self, url: str) -> bool:
-        return _extension_of(url) in DOCUMENT_EXTENSIONS
+        return looks_like_document_url(url)
 
     def filter_reason(self, url: str) -> str | None:
         """Why this URL should not be fetched as a page, or None if it should.
@@ -259,9 +314,11 @@ class CrawlScope:
         extension = _extension_of(url)
         if extension in _BINARY_EXTENSIONS:
             return "filtered"
-        if extension in DOCUMENT_EXTENSIONS:
-            # Not a page; handled as a linked document instead.
-            return "filtered"
+        if looks_like_document_url(url):
+            # Not a page; handled as a linked document instead. Checked through
+            # looks_like_document_url so a sitemap entry for view.php?id=x.pdf is
+            # recognised here too, not only at link-extraction time.
+            return "is_document"
 
         lowered = path.lower()
         for pattern in _SKIP_PATH_PATTERNS:

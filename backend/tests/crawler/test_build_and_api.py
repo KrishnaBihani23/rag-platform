@@ -310,9 +310,13 @@ async def test_cancelling_stops_the_crawl_and_keeps_what_was_indexed(
     accepted = await _add_website(api, origin_headers, kb_id, site)
     job = await _job(api, accepted["job_id"])
 
-    assert job["status"] == "failed"
+    # Cancelled is its own status, not a failure. Pages are indexed as the crawl
+    # runs now, so a cancelled crawl has really added what it says it added, and
+    # telling the owner it failed would send them to "try again" when what they
+    # want is "read more pages".
+    assert job["status"] == "cancelled"
     assert job["error"].startswith("cancelled:")
-    assert "already added have been kept" in job["error_message"]
+    assert "still in your chatbot" in job["error_message"]
 
 
 async def test_cancel_endpoint_sets_the_flag(

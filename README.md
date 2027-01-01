@@ -94,9 +94,62 @@ what the tests and CI use, so neither ever needs a key.
 ## Website crawling
 
 Add a website and its pages become retrievable chunks through the same
-Block → chunk → embed → index pipeline that files use. Two phases: fetch every page,
-then - once the whole site is known - remove site-wide boilerplate, collapse duplicates
-and index what is left.
+Block → chunk → embed → index pipeline that files use.
+
+**Pages are indexed in batches while the crawl is still running.** This used to be two
+strict phases - fetch everything, then build - on the sound reasoning that site-wide
+boilerplate removal and cross-page deduplication both need to see the whole site. The
+failure mode was not survivable: a real crawl fetched 67 pages, the owner cancelled it
+because nothing appeared to be happening, and **0** pages were added. So the crawl hands
+the builder a batch every `CRAWL_BUILD_BATCH_SIZE` pages, the boilerplate fingerprint is
+computed from the first `CRAWL_BOILERPLATE_SAMPLE_PAGES` and refined once at the end, and
+that final pass re-chunks only the pages whose cleaned text actually changed. Cancelling,
+or a worker dying, keeps every batch already committed.
+
+**The crawl says what it is doing.** `ingestion_jobs.stage` moves through
+`checking_robots → reading_sitemap → discovering → reading_pages → processing →
+finishing`, and the card reads "Reading pages (23 of 50)…". The first minute of a crawl
+without a sitemap is robots.txt, a sitemap probe and link discovery - real work that moves
+no counter - and a card showing Found/Read/Added = 0 reads as "stuck" to the only person
+who can tell the difference.
+
+**The page budget is spent on the pages that answer questions.** The frontier is a
+priority queue keyed on the URL and its anchor text
+([priority.py](backend/app/modules/ingestion/crawler/priority.py)): `/admissions` and
+`/fee-structure` before `/gallery` and `/news`, with depth only breaking ties. Plain
+breadth-first under a 50-page cap spends it on whatever the home page links first, which
+on a WordPress theme is the photo gallery.
+
+**A PDF behind a viewer script is a PDF.** `view.php?id=prospectus.pdf` has a `.php` path,
+so extension matching called it a web page, handed it to Chromium and waited out the full
+timeout - on one real site that cost twelve PDFs, the fee structure among them. Documents
+are now recognised from any query-parameter value ending in `.pdf`/`.docx`/`.doc`, from
+`Content-Type`, from `Content-Disposition: attachment`, and from the `<iframe src>` of a
+viewer page that returns HTML. They all go to the existing file pipeline and never to the
+browser.
+
+**Contact details survive boilerplate removal.** The block an institute repeats on every
+page is its footer, and the footer is where the address, the phone number and the office
+hours live - the answers to three of the commonest questions a chatbot is asked. Worse,
+the article extractor removes footers before boilerplate detection ever sees them, so on a
+real college site the address was never extracted at all. Contact-ish lines are therefore
+harvested from the RAW html per page
+([contact_facts.py](backend/app/modules/ingestion/crawler/contact_facts.py)), counted
+across pages, and the repeated ones kept ONCE in a synthetic per-source document,
+"Site-wide information (contact, address)". Searchable once, citable, crowding nothing out.
+
+**Why a page is not in your chatbot has an answer and an action.** Every reason the crawler
+can record maps to a sentence and, where one exists, a button
+([coverage.py](backend/app/modules/ingestion/crawler/coverage.py)): "Page limit reached
+(120 more pages found) — Read more pages", "Too deep in the website (8) — Add the page
+directly". One vocabulary throughout - web pages added, documents added, skipped, failed -
+because the card used to read "78 pages in your chatbot · 63 pages added, some pages
+skipped", which is three numbers counting three different things.
+
+**A resolver failure is not a verdict.** Only `NXDOMAIN` is permanent; SERVFAIL, timeouts
+and connection resets are retried three times with backoff, and DNS answers are cached per
+host for the life of one crawl. A laptop waking from sleep had marked 22 pages of a real
+crawl as permanently failed, `google.com` among them.
 
 **All network access goes through one module.**
 [safe_fetch.py](backend/app/modules/ingestion/crawler/safe_fetch.py) is the only place
@@ -136,22 +189,57 @@ Four things are worth knowing before changing any of it:
 - **`websearch_to_tsquery` ANDs its terms.** A question phrased as a question matched
   **0** chunks, so the keyword arm silently contributed nothing. The precise AND query is
   still tried first; when it finds nothing the content terms are retried as an OR.
-- **The relevance gate rejects the clearly-unrelated, not the merely-absent.** It asks the
-  reranker which scale its scores are on and measures accordingly: a cross-encoder logit
-  against `RERANK_MIN_SCORE` (−4.0), or — with `RERANKER=noop`, the default — the best dense
-  cosine similarity against `RETRIEVAL_MIN_DENSE_SIMILARITY` (0.40). On the demo corpus
-  answerable questions score 0.483–0.789 and off-topic probes at most 0.333, so "who won
-  the IPL" is refused for free while "what is the fee for the MBA course" (0.539) reaches
-  the model, which then correctly says it does not know. A threshold is meaningless without
-  its scale: −4.0 compared against a fusion score of 0.03 made the gate silently inert for
-  three days. Re-calibrate with
-  [calibrate_dense_gate.py](backend/scripts/calibrate_dense_gate.py) for a new corpus.
+- **The relevance gate has two levels, and the band between them is spent on the model.**
+  It asks the reranker which scale its scores are on: a cross-encoder logit against
+  `RERANK_MIN_SCORE` (−4.0), or — with `RERANKER=noop`, the default — the best dense cosine
+  similarity. Below `RETRIEVAL_HARD_FLOOR` the question is refused for free; between the
+  floor and the gate threshold the model IS called with the sources and refuses by itself;
+  above, it answers normally. The zone is recorded on every message as `gate_zone`.
+
+  The asymmetry is an economic argument. A wrongly refused enquiry is a student who goes
+  to another college; a borderline model call costs about four paise. A single threshold
+  refused "where is the college" at 0.356 on a real site whose FAQ chunk — "PICT is located
+  at the South part of Pune City…" — had been retrieved at rank 5 of that same search.
+
+  A threshold is also meaningless without its scale: −4.0 compared against a fusion score
+  of 0.03 made the gate silently inert for three days.
+- **The thresholds are calibrated per knowledge base, not shipped.** 0.40 was measured
+  honestly — 52 approved items and 20 off-topic probes, a clean empty band between 0.333
+  and 0.483 — on exactly one corpus. A dense-similarity threshold is a property of
+  (corpus, embedding model, how that institute writes), and all three change per customer.
+  After a source finishes ingesting, and on demand from Settings,
+  [calibration.py](backend/app/modules/retrieval/calibration.py) generates ~15 questions
+  from the knowledge base's own chunks, adds the generic phrasings that broke ("where is
+  the college", "kitni fees hai") and the fixed off-topic set, and chooses
+  `threshold = clamp(min(answerable) − 0.05, floor, 0.45)` and
+  `floor = clamp(max(off-topic) + 0.02, 0.20, 0.35)`. Where the bands overlap the real
+  question wins. The whole report is stored beside the numbers, because a bare float cannot
+  answer "how was this chosen, and on what" — which is how 0.40 came to be applied to a
+  corpus it was never measured on.
+- **Retrieval is asked in the institute's own words.** A website never calls itself "the
+  college"; it calls itself PICT. Before embedding and keyword search ONLY, generic
+  self-references are replaced with the configured `institute_name` and its main alias
+  ([query_rewrite.py](backend/app/modules/retrieval/query_rewrite.py)), in English and
+  Hinglish. The model still receives the student's own words: rewriting the prompt would
+  change the question they asked, with no way for them to correct it.
 - **An exact keyword match overrides a low similarity.** A bare fee number embeds to
-  nothing in particular; if the precise AND query matched a chunk, the corpus provably
-  contains those words, so the question is answered (`keyword_rescue`). An OR-fallback
-  match does not count.
+  nothing in particular; if an AND query matched a chunk, the corpus provably contains
+  those words, so the question reaches the model (`keyword_rescue`). "Is there a hostel at
+  the college" ANDs to nothing as written, so the query's SPECIFIC terms are ANDed instead
+  — content words with the everywhere-words (`college`, `course`, `student`) removed. The
+  OR fallback rescues nothing, which is what stops "what is the weather in Pune" being
+  rescued by the address line on every page.
 - **An uncited factual answer is replaced by the fallback.** That is what a hallucination
   looks like, and losing a correct-but-uncited answer is the cheaper mistake.
+
+Extraction quality is checked before any of this. A rotated table header can come out of
+a PDF in reverse character order — a real AICTE approval table produced `emiT traP/lluF`
+and `devorppA ekatnI`, and two of five context slots in one answer were that text. Every
+line and table cell is scored against a bundled 50,000-word list
+([readability.py](backend/app/modules/ingestion/readability.py)) and reversed when that
+reads far better; a chunk that still does not read as language is flagged `low_quality` and
+excluded from retrieval, with explicit exemptions for Devanagari, numeric tables and short
+codes, because dropping a real fee table is far worse than keeping one garbled chunk.
 
 Source content is wrapped in `<source id="n">` and the prompt
 ([answer_v2.md](backend/app/modules/generation/prompts/answer_v2.md)) states that it is
@@ -218,5 +306,16 @@ Backend: `up`, `down`, `logs`, `migrate`, `migrate-test`, `test`, `lint`, `forma
 `shell-db`, `reset-db`.
 
 Frontend: `fe-install`, `fe-dev`, `fe-test`, `fe-build`.
+
+Evaluation: `eval-gate <dataset-id>`, `eval-baseline <run-id>`,
+`eval-export <dataset-id> [file]`, `eval-import <kb-id> [file]`.
+
+Export before `reset-db`. An approved eval dataset is the most expensive artefact here per
+unit of effort — model-generated questions, human approval one item at a time, reference
+quotes that are what make every retrieval metric mean anything — and it lived only in the
+development database, which gets reset routinely for unrelated reasons. The export is JSON
+rather than a dump so it survives a schema change, a different tenant and a rebuilt corpus,
+which are the situations anyone reaches for it in. Importing the same file twice updates
+rather than duplicates.
 
 Available as both `make <target>` (Linux/CI) and `./dev.ps1 <target>` (Windows).

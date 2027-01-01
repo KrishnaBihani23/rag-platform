@@ -10,12 +10,18 @@ param(
     [Parameter(Position = 0, Mandatory = $true)]
     [ValidateSet("up", "down", "logs", "migrate", "migrate-test", "test", "lint", "format",
         "shell-db", "reset-db", "build-crawler", "test-browser", "test-e2e", "demo-load",
-        "fe-install", "fe-dev", "fe-test", "fe-build", "eval-gate", "eval-baseline")]
+        "fe-install", "fe-dev", "fe-test", "fe-build", "eval-gate", "eval-baseline",
+        "eval-export", "eval-import")]
     [string]$Target,
 
-    # The dataset id for eval-gate, or the run id for eval-baseline.
+    # The dataset id for eval-gate and eval-export, the run id for eval-baseline,
+    # or the knowledge base id for eval-import.
     [Parameter(Position = 1)]
-    [string]$Id
+    [string]$Id,
+
+    # The JSON file, for eval-export and eval-import.
+    [Parameter(Position = 2)]
+    [string]$File = "eval/demo-dataset.json"
 )
 
 $ErrorActionPreference = "Stop"
@@ -138,6 +144,22 @@ function Invoke-EvalGate {
     docker compose run --rm api python scripts/eval_gate.py --dataset $Id --label "pre-deploy"
 }
 
+# Exports an approved eval dataset to JSON. It is the most expensive artefact in
+# the repository per unit of effort - model-generated questions, human approval
+# one item at a time - and it lived only in the dev database, which reset-db
+# wipes for unrelated reasons.
+function Invoke-EvalExport {
+    if (-not $Id) { throw "usage: ./dev.ps1 eval-export <dataset-id> [file]" }
+    docker compose run --rm api python scripts/eval_dataset.py export --dataset $Id --out $File
+}
+
+# Restores an exported dataset. Matching is by question text, so running it twice
+# updates rather than duplicates.
+function Invoke-EvalImport {
+    if (-not $Id) { throw "usage: ./dev.ps1 eval-import <kb-id> [file]" }
+    docker compose run --rm api python scripts/eval_dataset.py import --kb $Id --in $File
+}
+
 # Accepts the current numbers as the new baseline. Commit the result.
 function Invoke-EvalBaseline {
     if (-not $Id) { throw "usage: ./dev.ps1 eval-baseline <run-id>" }
@@ -165,4 +187,6 @@ switch ($Target) {
     "fe-build"     { Invoke-FeBuild }
     "eval-gate"    { Invoke-EvalGate }
     "eval-baseline" { Invoke-EvalBaseline }
+    "eval-export"  { Invoke-EvalExport }
+    "eval-import"  { Invoke-EvalImport }
 }

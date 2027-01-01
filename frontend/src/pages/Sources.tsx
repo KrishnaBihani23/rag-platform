@@ -18,7 +18,11 @@ import {
   hasWorkInFlight,
   uploadErrorMessage,
 } from '@/lib/uploads';
-import { sourcesRefetchInterval } from '@/lib/websites';
+import {
+  CRAWL_DEFAULT_MAX_PAGES,
+  PLAN_MAX_PAGES,
+  sourcesRefetchInterval,
+} from '@/lib/websites';
 import { cn } from '@/lib/utils';
 import { AddWebsiteCard, WebsiteList } from '@/components/WebsiteSources';
 
@@ -427,7 +431,14 @@ export function SourcesPage() {
         </Alert>
       )}
 
-      {canWrite && kbId && <AddWebsiteCard kbId={kbId} defaultMaxPages={500} onAdded={refresh} />}
+      {canWrite && kbId && (
+        <AddWebsiteCard
+          kbId={kbId}
+          defaultMaxPages={CRAWL_DEFAULT_MAX_PAGES}
+          planMaxPages={PLAN_MAX_PAGES}
+          onAdded={refresh}
+        />
+      )}
 
       <WebsiteList
         sources={websiteSources}
