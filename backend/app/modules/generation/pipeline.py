@@ -67,6 +67,7 @@ from app.modules.ingestion.embedding import Embedder
 from app.modules.retrieval.cache import get_cached_query_embedding, store_query_embedding
 from app.modules.retrieval.gate import GateDecision, evaluate_gate
 from app.modules.retrieval.hybrid import Candidate, RetrievalResult, hybrid_search
+from app.modules.retrieval.query_rewrite import rewrite_for_retrieval
 from app.modules.retrieval.rerank import Reranker
 
 logger = structlog.get_logger(__name__)
@@ -90,6 +91,40 @@ class BotContext:
     institute_name: str
     index_version: int = 1
     config: dict[str, Any] = field(default_factory=dict)
+    # The knowledge base's own pipeline_config. Carried here because the relevance
+    # gate's threshold and hard floor are calibrated PER KNOWLEDGE BASE and live
+    # in it: the shipped default was calibrated on one demo institute's corpus,
+    # which is exactly the sort of number that does not transfer.
+    pipeline_config: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # The bot's configured institute name wins over the tenant's account
+        # name. They start identical (it is defaulted from the tenant at signup)
+        # and diverge the moment an owner corrects the spelling or switches to the
+        # acronym everyone actually uses - which is the one that appears in their
+        # own pages, and therefore the one retrieval needs.
+        configured = self.config.get("institute_name")
+        if isinstance(configured, str) and configured.strip():
+            self.institute_name = configured.strip()
+
+    @property
+    def institute_aliases(self) -> list[str]:
+        raw = self.config.get("institute_aliases")
+        if not isinstance(raw, list):
+            return []
+        return [str(item).strip() for item in raw if str(item).strip()]
+
+    @property
+    def institute_type(self) -> str:
+        """college / coaching / training / school / other.
+
+        Defaults to 'college' rather than 'training': the welcome message shipped
+        talking about "batch timings", which is a coaching-class idea and reads as
+        obviously wrong on a college site - the first thing a visitor sees, and
+        wrong.
+        """
+        value = self.config.get("institute_type")
+        return str(value) if isinstance(value, str) and value.strip() else "college"
 
     @property
     def fallback_answer(self) -> str:
@@ -304,7 +339,10 @@ async def answer_question(
     log = logger.bind(tenant_id=str(tenant_id), bot_id=str(bot.bot_id), channel=channel)
 
     def snapshot(
-        *, keyword_fallback_used: bool = False, gate: GateDecision | None = None
+        *,
+        keyword_fallback_used: bool = False,
+        gate: GateDecision | None = None,
+        retrieval_query: str | None = None,
     ) -> dict[str, Any]:
         """The config behind this answer. Built per call rather than once at
         import so a config override applied for one eval run is reflected."""
@@ -314,6 +352,7 @@ async def answer_question(
                 keyword_fallback_used=keyword_fallback_used,
                 reranker_name=reranker.model_name,
                 gate=gate,
+                retrieval_query=retrieval_query,
             ),
             settings,
         )
@@ -485,7 +524,18 @@ async def answer_question(
         # No history means nothing to condense against; the observation is
         # omitted rather than recorded as a no-op, so the trace shows what ran.
         condensed = None
-    search_query = condensed or user_message
+    asked = condensed or user_message
+    # Generic self-references become the institute's own name, for RETRIEVAL
+    # ONLY. "where is the college" shares almost no vocabulary with "PICT is
+    # located at the South part of Pune City", which is why that question was
+    # refused at 0.356 similarity while its answer sat at rank 5 of the same
+    # retrieval. The model still receives the student's own words.
+    rewritten = rewrite_for_retrieval(
+        asked,
+        institute_name=bot.institute_name,
+        aliases=bot.institute_aliases,
+    )
+    search_query = rewritten.text
 
     try:
         # --- embed -----------------------------------------------------
@@ -562,6 +612,8 @@ async def answer_question(
             best_rerank_score=best,
             retrieval=retrieval,
             settings=settings,
+            pipeline_config=bot.pipeline_config,
+            query=search_query,
         )
         answerable = gate.answerable
         with record.observe("threshold") as step:
@@ -573,6 +625,7 @@ async def answer_question(
                 gate_metric=gate.metric,
                 gate_value=gate.value,
                 gate_threshold=gate.threshold,
+                gate_zone=gate.zone,
                 keyword_rescue=gate.keyword_rescue,
             )
 
@@ -602,7 +655,11 @@ async def answer_question(
                 tokens_out=0,
                 embed_cache_hit=cache_hit,
                 status_reason=gate.status_reason,
-                config=snapshot(keyword_fallback_used=retrieval.keyword_fallback_used, gate=gate),
+                config=snapshot(
+                    keyword_fallback_used=retrieval.keyword_fallback_used,
+                    gate=gate,
+                    retrieval_query=search_query if rewritten.substituted else None,
+                ),
             )
             log.info(
                 "answer_no_info",
@@ -610,6 +667,7 @@ async def answer_question(
                 gate_metric=gate.metric,
                 gate_value=gate.value,
                 gate_threshold=gate.threshold,
+                gate_zone=gate.zone,
                 total_ms=timings.total_ms,
                 first_token_ms=timings.first_token_ms,
             )
@@ -705,7 +763,11 @@ async def answer_question(
                 tokens_out=result.usage.tokens_out,
                 embed_cache_hit=cache_hit,
                 status_reason="client_disconnected",
-                config=snapshot(keyword_fallback_used=retrieval.keyword_fallback_used, gate=gate),
+                config=snapshot(
+                    keyword_fallback_used=retrieval.keyword_fallback_used,
+                    gate=gate,
+                    retrieval_query=search_query if rewritten.substituted else None,
+                ),
             )
             log.info("answer_client_disconnected", total_ms=timings.total_ms)
             record.metadata["answer_status"] = "error"
@@ -756,7 +818,11 @@ async def answer_question(
             tokens_out=result.usage.tokens_out,
             embed_cache_hit=cache_hit,
             status_reason=answer.status_reason,
-            config=snapshot(keyword_fallback_used=retrieval.keyword_fallback_used, gate=gate),
+            config=snapshot(
+                keyword_fallback_used=retrieval.keyword_fallback_used,
+                gate=gate,
+                retrieval_query=search_query if rewritten.substituted else None,
+            ),
         )
 
         log.info(

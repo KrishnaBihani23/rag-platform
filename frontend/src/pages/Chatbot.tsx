@@ -117,12 +117,53 @@ function CitationCards({ citations }: { citations: Citation[] }) {
                   </>
                 )}
               </p>
-              <p className="mt-1 text-xs text-muted-foreground">{citation.snippet}</p>
+              <CitationText citation={citation} />
             </div>
           </div>
         </li>
       ))}
     </ul>
+  );
+}
+
+/**
+ * The cited text, expandable to the whole chunk.
+ *
+ * A 200-character snippet was not enough to check a number against its own
+ * sentence: on a real fee table the amount was visible and the year was not, and
+ * the only way to verify it was to leave the dashboard. "Show full text" fetches
+ * the complete chunk from a tenant-scoped endpoint, so there is no size limit on
+ * what the owner can read.
+ */
+function CitationText({ citation }: { citation: Citation }) {
+  const [open, setOpen] = useState(false);
+  const full = useQuery({
+    queryKey: ['chunk-text', citation.chunk_id],
+    queryFn: () => api.chunkText(citation.chunk_id as string),
+    enabled: open && Boolean(citation.chunk_id),
+  });
+
+  const body = open && full.data ? full.data.text : (citation.expanded ?? citation.snippet);
+
+  return (
+    <div className="mt-1">
+      <p className={cn('text-xs text-muted-foreground', !open && 'line-clamp-3')}>{body}</p>
+      {open && full.data?.low_quality && (
+        <p className="mt-1 text-xs text-amber-700">We couldn't read this part properly.</p>
+      )}
+      {citation.chunk_id && (
+        <button
+          type="button"
+          className="mt-1 text-xs font-medium text-primary underline"
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? 'Show less' : 'Show full text'}
+        </button>
+      )}
+      {open && full.isPending && (
+        <p className="mt-1 text-xs text-muted-foreground">Loading the full text...</p>
+      )}
+    </div>
   );
 }
 
@@ -143,13 +184,26 @@ function readGate(snapshot: Record<string, unknown>, statusReason: string | null
     metric,
     value: num('gate_value'),
     threshold: num('gate_threshold'),
+    floor: num('gate_floor'),
+    // refused / soft / pass. Older answers have no zone; they predate it.
+    zone: typeof snapshot.gate_zone === 'string' ? snapshot.gate_zone : null,
     keywordRescue: snapshot.keyword_rescue === true,
+    // The query that went to the embedder, when generic self-references were
+    // substituted for the institute's own name before searching.
+    retrievalQuery:
+      typeof snapshot.retrieval_query === 'string' ? snapshot.retrieval_query : null,
     // The gate is the only thing that produces this reason. An answer refused
     // for having no citations did reach the model, and saying otherwise here
     // would send someone hunting for a retrieval bug that is not there.
     answered: statusReason !== 'below_relevance_threshold',
   };
 }
+
+const GATE_ZONE_TEXT: Record<string, string> = {
+  pass: 'Clearly relevant, so the model was asked.',
+  soft: 'Borderline, so the model was asked anyway and judged for itself. A wrongly refused enquiry costs far more than a needless question.',
+  refused: 'Below the floor, so the model was never called and nothing was spent.',
+};
 
 /** Owner/admin only: what produced this answer, and what it cost. */
 function HowThisWasMade({ record }: { record: ChatMessageRecord }) {
@@ -234,9 +288,10 @@ function HowThisWasMade({ record }: { record: ChatMessageRecord }) {
             <div>
               <p className="font-medium">Relevance gate</p>
               <p className="mt-0.5 text-muted-foreground">
-                {gate.answered
-                  ? 'Passed, so the model was asked.'
-                  : 'Not passed, so the model was never called.'}
+                {(gate.zone && GATE_ZONE_TEXT[gate.zone]) ??
+                  (gate.answered
+                    ? 'Passed, so the model was asked.'
+                    : 'Not passed, so the model was never called.')}
               </p>
               <dl className="mt-1 grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-4">
                 <div className="flex justify-between gap-2">
@@ -252,10 +307,21 @@ function HowThisWasMade({ record }: { record: ChatMessageRecord }) {
                   <dd className="tabular-nums">{fmtGate(gate.threshold)}</dd>
                 </div>
                 <div className="flex justify-between gap-2">
+                  <dt className="text-muted-foreground">Free-refusal floor</dt>
+                  <dd className="tabular-nums">{fmtGate(gate.floor)}</dd>
+                </div>
+                <div className="flex justify-between gap-2">
                   <dt className="text-muted-foreground">Keyword rescue</dt>
                   <dd>{gate.keywordRescue ? 'yes' : 'no'}</dd>
                 </div>
               </dl>
+              {gate.retrievalQuery && (
+                <p className="mt-1 text-muted-foreground">
+                  Searched for &ldquo;{gate.retrievalQuery}&rdquo;: your institute&rsquo;s own
+                  name was put in place of &ldquo;the college&rdquo;, because your pages use
+                  the name and a student does not.
+                </p>
+              )}
               {gate.keywordRescue && (
                 <p className="mt-1 text-muted-foreground">
                   The similarity was below the threshold, but the exact words were found in the

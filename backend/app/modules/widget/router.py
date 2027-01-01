@@ -196,6 +196,21 @@ def _limit_error(decision: widget_limits.LimitDecision) -> AppError:
     )
 
 
+def _unavailable() -> AppError:
+    """503 when the rate-limit backend cannot be reached.
+
+    A 503 rather than a 500: nothing is broken in the request, the dependency the
+    spend guard needs is simply not answering, and a retry in a minute is the
+    correct advice. The visitor is told that and nothing else - which service is
+    down is not their problem and not their business.
+    """
+    return AppError(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "unavailable",
+        widget_limits.UNAVAILABLE_MESSAGE,
+    )
+
+
 def _cors_for_origin(origin: str) -> dict[str, str]:
     """Reflects one allowed origin. Never a wildcard, never with credentials."""
     return {
@@ -326,7 +341,10 @@ async def create_session(
         )
 
     ip_hash = widget_limits.hash_ip(_client_ip(request))
-    decision = await widget_limits.check_session_creation(ip_hash)
+    try:
+        decision = await widget_limits.check_session_creation(ip_hash)
+    except widget_limits.LimitBackendUnavailable as exc:
+        raise _unavailable() from exc
     if not decision.allowed:
         raise _limit_error(decision)
 
@@ -452,9 +470,15 @@ async def widget_chat(
         )
 
     ip_hash = widget_limits.hash_ip(_client_ip(request))
-    decision = await widget_limits.check_message(
-        visitor_id=claims.visitor_id, ip_hash=ip_hash, bot_id=claims.bot_id
-    )
+    try:
+        decision = await widget_limits.check_message(
+            visitor_id=claims.visitor_id, ip_hash=ip_hash, bot_id=claims.bot_id
+        )
+    except widget_limits.LimitBackendUnavailable as exc:
+        # Fail CLOSED, before any model call. This endpoint is unauthenticated,
+        # and these limits are the only thing between a public site key and a
+        # paid completion per request.
+        raise _unavailable() from exc
     if not decision.allowed:
         raise _limit_error(decision)
 
@@ -491,6 +515,7 @@ async def widget_chat(
             institute_name=tenant.name if tenant else bot.name,
             index_version=knowledge_base.active_index_version if knowledge_base else 1,
             config=config,
+            pipeline_config=(dict(knowledge_base.pipeline_config or {}) if knowledge_base else {}),
         )
 
     from app.modules.generation.llm import get_llm
@@ -713,7 +738,10 @@ async def create_lead(
     """Stores an enquiry, with the exact consent text that was on screen."""
     claims = await _authorise(authorization)
 
-    decision = await widget_limits.check_lead(claims.visitor_id)
+    try:
+        decision = await widget_limits.check_lead(claims.visitor_id)
+    except widget_limits.LimitBackendUnavailable as exc:
+        raise _unavailable() from exc
     if not decision.allowed:
         raise _limit_error(decision)
 

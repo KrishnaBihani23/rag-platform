@@ -132,6 +132,7 @@ async def _bot_context(db: AsyncSession, bot: Bot) -> BotContext:
         institute_name=tenant.name if tenant else bot.name,
         index_version=knowledge_base.active_index_version if knowledge_base else 1,
         config=dict(bot.config or {}),
+        pipeline_config=dict(knowledge_base.pipeline_config or {}) if knowledge_base else {},
     )
 
 

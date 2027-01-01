@@ -23,6 +23,7 @@ from uuid import UUID
 import structlog
 from celery import Task
 
+from app.core.config import get_settings
 from app.core.observability.chat import build_job_trace, finalise
 from app.core.tenancy import run_async_blocking, task_engine_session, tenant_session
 from app.modules.ingestion.embedding import TransientEmbeddingError
@@ -157,6 +158,15 @@ async def _process(tenant_id: UUID, document_id: UUID, job_id: UUID) -> dict[str
     log.info("ingestion_succeeded", **stats.timings.as_dict())
     trace.metadata.update(stats.as_dict())
     finalise(trace)
+
+    # The corpus changed, so the relevance thresholds measured against the old one
+    # are out of date. Debounced to once an hour per knowledge base inside the
+    # task - uploading forty files must not run forty calibrations.
+    if get_settings().calibration_auto_enabled:
+        from app.workers.tasks.calibration import recalibrate
+
+        recalibrate.delay(str(tenant_id), str(context.kb_id))
+
     return {"status": "indexed", **stats.as_dict()}
 
 

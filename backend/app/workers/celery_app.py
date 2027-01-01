@@ -31,6 +31,7 @@ celery_app = Celery(
         "app.workers.tasks.ingestion",
         "app.workers.tasks.crawl",
         "app.workers.tasks.evaluation",
+        "app.workers.tasks.calibration",
     ],
 )
 

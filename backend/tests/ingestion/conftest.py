@@ -90,6 +90,11 @@ def _isolated_settings(
     """
     monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
     monkeypatch.setenv("EMBEDDER", "fake")
+    # Automatic recalibration OFF. It generates fifteen questions with the
+    # model and runs a retrieval for each, which turns every crawl or upload
+    # test into minutes of work and a provider call it has no business making.
+    # The calibration rules are tested directly in tests/rag/test_gate_zones.py.
+    monkeypatch.setenv("CALIBRATION_AUTO_ENABLED", "false")
     # The Celery tasks build their OWN engine from settings.database_url (they run
     # on their own event loop, so they cannot share the process-wide one), which
     # means repointing the session factories is not enough - without this, an

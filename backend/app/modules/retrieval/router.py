@@ -13,21 +13,23 @@ contents sliced a way a viewer has no need for.
 from __future__ import annotations
 
 import time
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.core.tenancy import tenant_session
 from app.modules.auth.deps import Principal, require_role
 from app.modules.ingestion.embedding import get_embedder
-from app.modules.ingestion.models import KnowledgeBase
+from app.modules.ingestion.models import Chunk as ChunkRow
+from app.modules.ingestion.models import Document, KnowledgeBase
 from app.modules.retrieval.cache import get_cached_query_embedding, store_query_embedding
-from app.modules.retrieval.gate import evaluate_gate
-from app.modules.retrieval.hybrid import Candidate, hybrid_search
+from app.modules.retrieval.calibration import apply_strictness
+from app.modules.retrieval.gate import GATE_DENSE, evaluate_gate, gate_floor, gate_threshold
+from app.modules.retrieval.hybrid import LOW_QUALITY_FLAG, Candidate, hybrid_search
 from app.modules.retrieval.rerank import get_reranker
 
 logger = structlog.get_logger(__name__)
@@ -86,6 +88,11 @@ class SearchDebugResponse(BaseModel):
     gate_value: float | None
     gate_threshold: float
     keyword_rescue: bool
+    # refused / soft / pass. "The model was never called" and "the model was
+    # called and refused by itself" look identical from outside and need
+    # completely different fixes.
+    gate_zone: str
+    gate_floor: float | None
 
 
 def _to_scored(candidate: Candidate) -> ScoredChunk:
@@ -195,4 +202,170 @@ async def search_debug(
         gate_value=gate.value,
         gate_threshold=gate.threshold,
         keyword_rescue=gate.keyword_rescue,
+        gate_zone=gate.zone,
+        gate_floor=gate.floor,
     )
+
+
+class ChunkText(BaseModel):
+    """One chunk in full, for the "Show full text" control on a citation card."""
+
+    chunk_id: UUID
+    document_id: UUID
+    title: str | None
+    url: str | None
+    filename: str | None
+    heading_path: str | None
+    page_start: int | None
+    text: str
+    token_count: int | None
+    flags: list[str]
+    # True when the chunk is excluded from retrieval because extraction produced
+    # text that does not read as language. The viewer labels it rather than
+    # hiding it: an owner needs to SEE that a file came out badly.
+    low_quality: bool
+
+
+@router.get("/chunks/{chunk_id}")
+async def get_chunk_text(chunk_id: UUID, principal: DebugPrincipal) -> ChunkText:
+    """The full text of one chunk.
+
+    Tenant-scoped by construction: the query runs inside `tenant_session`, so row
+    level security makes another tenant's chunk invisible rather than forbidden,
+    and the handler returns 404 for it without a branch of its own. That is the
+    same shape as every other by-id lookup here, and it is deliberate - a 403
+    would confirm the id exists.
+    """
+    assert principal.tenant_id is not None
+    async with tenant_session(principal.tenant_id, principal.user_id) as session:
+        row = (
+            await session.execute(
+                select(
+                    ChunkRow.id,
+                    ChunkRow.document_id,
+                    ChunkRow.heading_path,
+                    ChunkRow.text,
+                    ChunkRow.token_count,
+                    ChunkRow.flags,
+                    # Labelled: the column is named "metadata" in the database,
+                    # and `row.metadata` collides with SQLAlchemy's own attribute.
+                    ChunkRow.metadata_.label("chunk_metadata"),
+                    Document.title,
+                    Document.canonical_url,
+                    Document.url,
+                    Document.filename,
+                )
+                .join(Document, Document.id == ChunkRow.document_id)
+                .where(ChunkRow.id == chunk_id, Document.deleted_at.is_(None))
+            )
+        ).first()
+
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chunk not found.")
+
+    metadata = dict(row.chunk_metadata or {})
+    page_start = metadata.get("page_start")
+    flags = list(row.flags or [])
+    return ChunkText(
+        chunk_id=row.id,
+        document_id=row.document_id,
+        title=row.title,
+        url=row.canonical_url or row.url,
+        filename=row.filename,
+        heading_path=row.heading_path,
+        page_start=page_start if isinstance(page_start, int) else None,
+        text=row.text,
+        token_count=row.token_count,
+        flags=flags,
+        low_quality=LOW_QUALITY_FLAG in flags,
+    )
+
+
+class StrictnessRequest(BaseModel):
+    """Answer strictness: auto, or a manual override."""
+
+    strictness: Literal["auto", "strict", "balanced", "lenient"]
+
+
+class StrictnessResponse(BaseModel):
+    strictness: str
+    gate_threshold: float
+    hard_floor: float
+    calibration: dict[str, object] | None
+
+
+def _strictness_response(pipeline_config: dict[str, object]) -> StrictnessResponse:
+    calibration = pipeline_config.get("gate_calibration")
+    return StrictnessResponse(
+        strictness=str(pipeline_config.get("gate_strictness") or "auto"),
+        gate_threshold=gate_threshold(GATE_DENSE, pipeline_config=pipeline_config),
+        hard_floor=gate_floor(pipeline_config=pipeline_config),
+        calibration=calibration if isinstance(calibration, dict) else None,
+    )
+
+
+@router.get("/knowledge-bases/{kb_id}/strictness")
+async def read_strictness(kb_id: UUID, principal: DebugPrincipal) -> StrictnessResponse:
+    """The thresholds in force, and the calibration that chose them."""
+    assert principal.tenant_id is not None
+    async with tenant_session(principal.tenant_id, principal.user_id) as session:
+        knowledge_base = await session.scalar(
+            select(KnowledgeBase).where(KnowledgeBase.id == kb_id)
+        )
+        if knowledge_base is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge base not found."
+            )
+        return _strictness_response(dict(knowledge_base.pipeline_config or {}))
+
+
+@router.put("/knowledge-bases/{kb_id}/strictness")
+async def set_strictness(
+    kb_id: UUID, payload: StrictnessRequest, principal: DebugPrincipal
+) -> StrictnessResponse:
+    """Overrides the calibrated threshold, or returns to the calibrated value.
+
+    A SHIFT from the calibrated number rather than an absolute one, so "Strict"
+    means the same thing - stricter than this corpus needs - on a corpus
+    calibrated at 0.34 and one calibrated at 0.44.
+    """
+    assert principal.tenant_id is not None
+    async with tenant_session(principal.tenant_id, principal.user_id) as session:
+        knowledge_base = await session.scalar(
+            select(KnowledgeBase).where(KnowledgeBase.id == kb_id)
+        )
+        if knowledge_base is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge base not found."
+            )
+        updated = apply_strictness(dict(knowledge_base.pipeline_config or {}), payload.strictness)
+        await session.execute(
+            update(KnowledgeBase).where(KnowledgeBase.id == kb_id).values(pipeline_config=updated)
+        )
+        return _strictness_response(updated)
+
+
+@router.post("/knowledge-bases/{kb_id}/recalibrate", status_code=status.HTTP_202_ACCEPTED)
+async def recalibrate_knowledge_base(kb_id: UUID, principal: DebugPrincipal) -> dict[str, str]:
+    """Queues a fresh calibration of this knowledge base's thresholds.
+
+    Queued rather than run inline: it generates about fifteen questions with the
+    model and runs a retrieval for each, which is a minute of work and real money.
+    """
+    assert principal.tenant_id is not None
+    async with tenant_session(principal.tenant_id, principal.user_id) as session:
+        knowledge_base = await session.scalar(
+            select(KnowledgeBase).where(KnowledgeBase.id == kb_id)
+        )
+        if knowledge_base is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge base not found."
+            )
+
+    from app.workers.tasks.calibration import recalibrate
+
+    # force=True: the owner pressed the button, so the one-per-hour debounce that
+    # protects against nine sources finishing at once does not apply.
+    recalibrate.delay(str(principal.tenant_id), str(kb_id), True)
+    logger.info("calibration_queued", kb_id=str(kb_id), tenant_id=str(principal.tenant_id))
+    return {"status": "queued"}

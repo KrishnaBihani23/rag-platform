@@ -34,6 +34,11 @@ class RuntimeFacts:
     # How the relevance gate decided, when it ran. None for the paths that never
     # reach it: smalltalk, and the failures that happen before retrieval.
     gate: GateDecision | None = None
+    # The query that went to the embedder and the keyword arm, when it differs
+    # from what the student typed - see retrieval/query_rewrite.py. Recorded
+    # because a retrieval that found the wrong thing is unexplainable without the
+    # text that was actually searched for.
+    retrieval_query: str | None = None
 
 
 def config_snapshot(facts: RuntimeFacts, settings: Settings | None = None) -> dict[str, Any]:
@@ -63,5 +68,12 @@ def config_snapshot(facts: RuntimeFacts, settings: Settings | None = None) -> di
         "gate_value": facts.gate.value if facts.gate else None,
         "gate_threshold": facts.gate.threshold if facts.gate else None,
         "keyword_rescue": facts.gate.keyword_rescue if facts.gate else False,
+        # refused / soft / pass. "The model was never called" and "the model was
+        # called and refused by itself" produce the same answer text and need
+        # completely different fixes.
+        "gate_zone": facts.gate.zone if facts.gate else None,
+        "gate_floor": facts.gate.floor if facts.gate else None,
         "retrieval_min_dense_similarity": cfg.retrieval_min_dense_similarity,
+        "retrieval_hard_floor": cfg.retrieval_hard_floor,
+        "retrieval_query": facts.retrieval_query,
     }

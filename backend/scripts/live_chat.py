@@ -157,8 +157,11 @@ async def main() -> int:
                         print(
                             f"    gate     : {snap.get('gate_metric')}="
                             f"{snap.get('gate_value')} "
+                            f"zone={snap.get('gate_zone')} "
+                            f"floor={snap.get('gate_floor')} "
                             f"threshold={snap.get('gate_threshold')} "
                             f"rescue={snap.get('keyword_rescue')} "
+                            f"query={snap.get('retrieval_query') or '-'} "
                             f"prompt={row.get('prompt_version')}"
                         )
                         outcome["server"] = row

@@ -77,6 +77,11 @@ def _rag_settings(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None
     # project's trace quota. The tests that DO exercise tracing install a
     # MemoryExporter and turn it back on themselves.
     monkeypatch.setenv("LANGFUSE_ENABLED", "false")
+    # Automatic recalibration OFF. It generates fifteen questions with the
+    # model and runs a retrieval for each, which turns every crawl or upload
+    # test into minutes of work and a provider call it has no business making.
+    # The calibration rules are tested directly in tests/rag/test_gate_zones.py.
+    monkeypatch.setenv("CALIBRATION_AUTO_ENABLED", "false")
     monkeypatch.setenv("EMBEDDER", "fake")
     # Never a real model in the default suite: FakeLLM is injected explicitly, and
     # this makes an accidental real call fail loudly rather than quietly cost money.
